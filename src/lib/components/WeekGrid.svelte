@@ -226,14 +226,18 @@
 				{#each allDayEvents as e (e.id)}
 					{@const s = barSpan(e)}
 					{#if s}
-						<div
+						<button
 							class="allday-bar type-caption"
+							type="button"
+							disabled={!onEventClick}
+							aria-label={`${e.title}, all day`}
 							style:left="{(s.start / days) * 100}%"
 							style:width="{((s.end - s.start + 1) / days) * 100}%"
 							style:background={barBackground(e)}
+							onclick={() => onEventClick?.(e)}
 						>
 							{e.title}
-						</div>
+						</button>
 					{/if}
 				{/each}
 			</div>
@@ -286,7 +290,12 @@
 								role={onEventClick ? 'button' : undefined}
 								tabindex={onEventClick ? 0 : undefined}
 								onclick={() => onEventClick?.(p.event)}
-								onkeydown={(e) => e.key === 'Enter' && onEventClick?.(p.event)}
+								onkeydown={(e) => {
+									if (e.key === 'Enter' || e.key === ' ') {
+										e.preventDefault();
+										onEventClick?.(p.event);
+									}
+								}}
 							>
 								<EventCard event={p.event} />
 							</div>
@@ -397,6 +406,7 @@
 		position: absolute;
 		top: 5px;
 		height: 24px;
+		border: 0;
 		display: flex;
 		align-items: center;
 		padding: 0 12px;
@@ -407,6 +417,12 @@
 		white-space: nowrap;
 		overflow: hidden;
 		box-shadow: var(--shadow-card);
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.allday-bar:disabled {
+		cursor: default;
 	}
 
 	/* Body */

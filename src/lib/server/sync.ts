@@ -11,6 +11,8 @@ import { fetchIcsEvents, type IcsEvent } from './ical';
 import {
 	clearCalendarEvents,
 	clearGoogleAccount as clearGoogleAccountRepo,
+	clearUnselectedGoogleCalendarEvents,
+	ensureGoogleCalendarSelections,
 	getCalendars,
 	getOAuthToken,
 	replaceGoogleAccount as replaceGoogleAccountRepo,
@@ -79,7 +81,10 @@ export async function validGoogleAccessToken(profileId?: number): Promise<string
  * Pull Google calendars + events for a window around today into SQLite.
  * Returns the number of events synced. No-op (0) when not connected.
  */
-async function syncGoogleForProfile(profileId?: number): Promise<number> {
+async function syncGoogleForProfile(
+	profileId: number | undefined,
+	accountEmail: string | undefined
+): Promise<number> {
 	const accessToken = await validGoogleAccessToken(profileId);
 	if (!accessToken) return 0;
 
@@ -89,9 +94,18 @@ async function syncGoogleForProfile(profileId?: number): Promise<number> {
 	const profiles = cfg.profiles.map((p) => ({ id: p.id, emails: p.emails ?? [] }));
 	const sharedEmails = cfg.family.sharedEmails ?? [];
 
-	let count = 0;
 	const calendars = await listCalendars(accessToken);
+	const accountId = accountEmail ?? calendars.find((calendar) => calendar.primary)?.id;
+	if (!accountId) throw new Error('Google did not return a primary calendar for this account.');
+	const selectedCalendars = ensureGoogleCalendarSelections(accountId, calendars);
+	const unselectedIds = calendars
+		.filter((calendar) => !selectedCalendars.get(calendar.id))
+		.map((calendar) => calendar.id);
+	clearUnselectedGoogleCalendarEvents(profileId, unselectedIds);
+
+	let count = 0;
 	for (const cal of calendars) {
+		if (!selectedCalendars.get(cal.id)) continue;
 		const calId = upsertCalendar({
 			provider: GOOGLE_PROVIDER,
 			externalId: cal.id,
@@ -128,7 +142,7 @@ async function syncGoogleUnqueued(): Promise<number> {
 	let totalCount = 0;
 
 	for (const token of tokens) {
-		const count = await syncGoogleForProfile(token.profileId);
+		const count = await syncGoogleForProfile(token.profileId, token.accountEmail);
 		totalCount += count;
 	}
 

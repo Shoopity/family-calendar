@@ -9,11 +9,24 @@
 		connected: boolean;
 		account: string | null;
 	};
+	type GoogleCalendarOption = {
+		id: number;
+		googleId: string;
+		name: string;
+		primary: boolean;
+		selected: boolean;
+		writable: boolean;
+	};
 
 	let status = $state<Status | null>(null);
+	let calendarsToShow = $state<GoogleCalendarOption[]>([]);
 	let connecting = $state(false);
+	let loadingCalendars = $state(false);
+	let savingSelections = $state(false);
 	let message = $state('');
 	let syncing = $state(false);
+	let selectionSaveQueue: Promise<void> = Promise.resolve();
+	let pendingSelectionSaves = 0;
 	// Credentials can be present but wrong, so this has to be reachable when
 	// configured — not only when nothing is set at all.
 	let showCreds = $state(false);
@@ -23,14 +36,23 @@
 			const res = await fetch('/api/google/status');
 			if (!res.ok) throw new Error('Could not load Google account status.');
 			status = await res.json();
-			if (status?.connected && !status.account) {
+			if (status?.connected) {
+				loadingCalendars = true;
 				const calendarsRes = await fetch('/api/google/calendars');
-				if (!calendarsRes.ok) throw new Error('Could not load the connected Google account.');
-				const calendars = await calendarsRes.json();
-				if (calendars.accountEmail) status.account = calendars.accountEmail;
+				if (!calendarsRes.ok) {
+					const result = await calendarsRes.json().catch(() => ({}));
+					throw new Error(result.message ?? 'Could not load the connected Google account.');
+				}
+				const result = await calendarsRes.json();
+				calendarsToShow = result.calendars ?? [];
+				status.account = result.accountEmail ?? status.account;
+			} else {
+				calendarsToShow = [];
 			}
 		} catch (e) {
 			message = e instanceof Error ? e.message : 'Could not load Google account status.';
+		} finally {
+			loadingCalendars = false;
 		}
 	}
 	$effect(() => {
@@ -72,6 +94,36 @@
 		} finally {
 			syncing = false;
 		}
+	}
+
+	function saveCalendarSelection(calendar: GoogleCalendarOption, previousSelection: boolean) {
+		const selectedCalendarIds = calendarsToShow
+			.filter((calendar) => calendar.selected)
+			.map((calendar) => calendar.googleId);
+		pendingSelectionSaves++;
+		savingSelections = true;
+		message = '';
+		const save = selectionSaveQueue.then(async () => {
+			const res = await fetch('/api/google/calendars', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ selectedCalendarIds })
+			});
+			if (!res.ok) {
+				const result = await res.json().catch(() => ({}));
+				throw new Error(result.message ?? 'Could not save calendar choices.');
+			}
+			message = 'Calendar choices saved. Hidden events were removed from the dashboard.';
+		});
+		selectionSaveQueue = save
+			.catch((e: unknown) => {
+				calendar.selected = previousSelection;
+				message = e instanceof Error ? e.message : 'Could not save calendar choices.';
+			})
+			.finally(() => {
+				pendingSelectionSaves--;
+				savingSelections = pendingSelectionSaves > 0;
+			});
 	}
 
 	async function disconnect() {
@@ -117,6 +169,33 @@
 					<Link2Off size={16} /> Disconnect
 				</button>
 			</div>
+		</div>
+		<div class="calendar-selection">
+			<h3 class="type-label">Calendars to show</h3>
+			{#if loadingCalendars}
+				<p class="type-caption sub">Loading calendars…</p>
+			{:else if calendarsToShow.length === 0}
+				<p class="type-caption sub">No calendars are available for this account.</p>
+			{:else}
+				<div class="calendar-list">
+					{#each calendarsToShow as calendar (calendar.googleId)}
+						<label class="calendar-option">
+							<input
+								type="checkbox"
+								checked={calendar.selected}
+								disabled={savingSelections}
+								onchange={(e) => {
+									const previousSelection = calendar.selected;
+									calendar.selected = e.currentTarget.checked;
+									saveCalendarSelection(calendar, previousSelection);
+								}}
+							/>
+							<span>{calendar.name}{calendar.primary ? ' (primary)' : ''}</span>
+						</label>
+					{/each}
+				</div>
+				{#if savingSelections}<p class="type-caption sub">Saving calendar choices…</p>{/if}
+			{/if}
 		</div>
 	{:else if status?.configured}
 		<div class="connect-prompt">
@@ -180,6 +259,30 @@
 		justify-content: space-between;
 		gap: var(--space-3);
 		flex-wrap: wrap;
+	}
+	.calendar-selection {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.calendar-selection h3 {
+		color: var(--color-text-primary);
+	}
+	.calendar-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.calendar-option {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		color: var(--color-text-primary);
+	}
+	.calendar-option input {
+		width: 18px;
+		height: 18px;
+		accent-color: var(--color-text-primary);
 	}
 	.badge {
 		display: inline-flex;

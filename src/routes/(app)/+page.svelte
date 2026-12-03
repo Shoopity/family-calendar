@@ -6,6 +6,7 @@
 	import ProfilePill from '$lib/components/ProfilePill.svelte';
 	import WeekGrid from '$lib/components/WeekGrid.svelte';
 	import MonthGrid from '$lib/components/MonthGrid.svelte';
+	import EventDetails from '$lib/components/EventDetails.svelte';
 	import EventEditor from '$lib/components/EventEditor.svelte';
 	import QuickAddQr from '$lib/components/QuickAddQr.svelte';
 	import { ChevronLeft, ChevronRight, ChevronDown, Plus } from 'lucide-svelte';
@@ -30,9 +31,11 @@
 	let editorOpen = $state(false);
 	let editing = $state<LocalEvent | null>(null);
 	let editingGoogle = $state<FamilyEvent | null>(null);
+	let selectedEvent = $state<FamilyEvent | null>(null);
 	let qrOpen = $state(false);
 	let ownedGoogleCalendarIds = $state<number[]>([]);
 	let googleCalendarError = $state('');
+	let suppressEventClick = false;
 
 	$effect(() => {
 		let active = true;
@@ -41,9 +44,9 @@
 				const result = await res.json();
 				if (!res.ok) throw new Error(result.message ?? 'Could not load Google calendars.');
 				if (active) {
-					ownedGoogleCalendarIds = (result.calendars ?? []).map(
-						(calendar: { id: number }) => calendar.id
-					);
+					ownedGoogleCalendarIds = (result.calendars ?? [])
+						.filter((calendar: { writable: boolean }) => calendar.writable)
+						.map((calendar: { id: number }) => calendar.id);
 					googleCalendarError = '';
 				}
 			})
@@ -63,25 +66,50 @@
 		editorOpen = true;
 	}
 	function onEventClick(e: FamilyEvent) {
-		// Only user-created local events are editable on the display.
-		if (family.readOnly) return;
+		if (suppressEventClick) {
+			suppressEventClick = false;
+			return;
+		}
+		selectedEvent = e;
+	}
+
+	function eventCanBeEdited(e: FamilyEvent): boolean {
+		if (family.readOnly) return false;
 		if (family.isLocalEventId(e.id)) {
 			const localId = family.localIdOf(e.id);
-			editing = family.localEvents.find((x) => x.id === localId) ?? null;
-			editingGoogle = null;
-			if (editing) editorOpen = true;
-			return;
+			return family.localEvents.some((event) => event.id === localId);
 		}
 		if (
 			e.sourceProvider === 'google' &&
 			e.sourceCalendarId !== undefined &&
 			e.sourceEventId !== undefined &&
 			ownedGoogleCalendarIds.includes(e.sourceCalendarId)
-		) {
-			editing = null;
-			editingGoogle = e;
-			editorOpen = true;
+		)
+			return true;
+		return false;
+	}
+
+	function eventCalendarName(e: FamilyEvent): string | undefined {
+		if (!family.isLocalEventId(e.id)) return undefined;
+		const localId = family.localIdOf(e.id);
+		const localEvent = family.localEvents.find((event) => event.id === localId);
+		return family.localCalendars.find((calendar) => calendar.id === localEvent?.calendarId)?.name;
+	}
+
+	function editSelectedEvent() {
+		const e = selectedEvent;
+		if (!e || !eventCanBeEdited(e)) return;
+		selectedEvent = null;
+		if (family.isLocalEventId(e.id)) {
+			const localId = family.localIdOf(e.id);
+			editing = family.localEvents.find((event) => event.id === localId) ?? null;
+			editingGoogle = null;
+			if (editing) editorOpen = true;
+			return;
 		}
+		editing = null;
+		editingGoogle = e;
+		editorOpen = true;
 	}
 	function closeEditor() {
 		editorOpen = false;
@@ -144,6 +172,11 @@
 
 	function onPointerUp(e: PointerEvent, cancelled = false) {
 		if (!activePointers.has(e.pointerId)) return;
+		const start = activePointers.get(e.pointerId)!;
+		if (Math.hypot(e.clientX - start.x, e.clientY - start.y) >= 8) {
+			suppressEventClick = true;
+			setTimeout(() => (suppressEventClick = false), 0);
+		}
 		if (!cancelled && swipeStart?.id === e.pointerId && activePointers.size === 1) {
 			const dx = e.clientX - swipeStart.x;
 			const dy = e.clientY - swipeStart.y;
@@ -283,6 +316,15 @@
 		existingGoogle={editingGoogle}
 		onClose={closeEditor}
 		onSaved={closeEditor}
+	/>
+{/if}
+{#if selectedEvent}
+	<EventDetails
+		event={selectedEvent}
+		calendarName={eventCalendarName(selectedEvent)}
+		canEdit={eventCanBeEdited(selectedEvent)}
+		onClose={() => (selectedEvent = null)}
+		onEdit={editSelectedEvent}
 	/>
 {/if}
 {#if qrOpen}

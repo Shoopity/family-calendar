@@ -23,6 +23,7 @@
 		id: number;
 		name: string;
 		primary: boolean;
+		writable: boolean;
 	}
 
 	function toDate(ts: number) {
@@ -65,7 +66,9 @@
 			const res = await fetch('/api/google/calendars');
 			const result = await res.json();
 			if (!res.ok) throw new Error(result.message ?? 'Could not load Google calendars.');
-			googleCalendars = result.calendars ?? [];
+			googleCalendars = (result.calendars ?? []).filter(
+				(calendar: GoogleCalendarOption) => calendar.writable
+			);
 			if (!ex && !googleEx && !destinationTouched && result.primaryCalendarId) {
 				selectedCalendar = `google:${result.primaryCalendarId}`;
 			}

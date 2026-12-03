@@ -1,9 +1,43 @@
 import { describe, it, expect } from 'vitest';
-import { isWithinWindow } from './time';
+import { formatEventDateTime, isWithinWindow } from './time';
 import { choreStatsFor } from './server/familydata';
 import { normalizeIcsUrl } from './server/ical';
 
 const at = (h: number, m = 0) => new Date(2026, 0, 15, h, m);
+
+describe('formatEventDateTime', () => {
+	it('shows a timed event date and time range', () => {
+		const start = new Date(2026, 11, 3, 9);
+		const end = new Date(2026, 11, 3, 10, 30);
+
+		expect(formatEventDateTime(start, end, false)).toEqual({
+			date: start.toLocaleDateString(undefined, {
+				weekday: 'long',
+				year: 'numeric',
+				month: 'long',
+				day: 'numeric'
+			}),
+			time: '9 - 10:30 AM'
+		});
+	});
+
+	it('shows an all-day event date without a time range', () => {
+		const start = new Date(2026, 11, 3);
+		const end = new Date(2026, 11, 4);
+
+		const result = formatEventDateTime(start, end, true);
+
+		expect(result.date).toBe(
+			start.toLocaleDateString(undefined, {
+				weekday: 'long',
+				year: 'numeric',
+				month: 'long',
+				day: 'numeric'
+			})
+		);
+		expect(result.time).toBe('All day');
+	});
+});
 
 describe('isWithinWindow (sleep schedule)', () => {
 	it('handles a window inside one day', () => {

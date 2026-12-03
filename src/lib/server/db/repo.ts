@@ -104,6 +104,75 @@ export function clearGoogleAccount(): void {
 	db.transaction(() => clearGoogleAccountData(db))();
 }
 
+export function getGoogleCalendarSelections(accountEmail: string): Map<string, boolean> {
+	const rows = getDb()
+		.prepare(
+			'SELECT calendar_external_id, selected FROM google_calendar_selections WHERE account_email = ?'
+		)
+		.all(accountEmail) as Array<{ calendar_external_id: string; selected: number }>;
+	return new Map(rows.map((row) => [row.calendar_external_id, !!row.selected]));
+}
+
+/** Create initial per-account defaults and add newly discovered calendars unchecked. */
+export function ensureGoogleCalendarSelections(
+	accountEmail: string,
+	calendars: Array<{ id: string; primary?: boolean }>
+): Map<string, boolean> {
+	const db = getDb();
+	db.transaction(() => {
+		const existing = db
+			.prepare('SELECT COUNT(*) AS count FROM google_calendar_selections WHERE account_email = ?')
+			.get(accountEmail) as { count: number };
+		const insert = db.prepare(
+			`INSERT OR IGNORE INTO google_calendar_selections
+				(account_email, calendar_external_id, selected, updated_at)
+			 VALUES (?, ?, ?, ?)`
+		);
+		const now = Math.floor(Date.now() / 1000);
+		for (const calendar of calendars) {
+			insert.run(accountEmail, calendar.id, existing.count === 0 && calendar.primary ? 1 : 0, now);
+		}
+	})();
+	return getGoogleCalendarSelections(accountEmail);
+}
+
+/** Persist this account's full current selection list without changing Google. */
+export function saveGoogleCalendarSelections(
+	accountEmail: string,
+	calendars: Array<{ id: string; selected: boolean }>
+): void {
+	const db = getDb();
+	db.transaction(() => {
+		db.prepare('DELETE FROM google_calendar_selections WHERE account_email = ?').run(accountEmail);
+		const insert = db.prepare(
+			`INSERT INTO google_calendar_selections
+				(account_email, calendar_external_id, selected, updated_at)
+			 VALUES (?, ?, ?, ?)`
+		);
+		const now = Math.floor(Date.now() / 1000);
+		for (const calendar of calendars) {
+			insert.run(accountEmail, calendar.id, calendar.selected ? 1 : 0, now);
+		}
+	})();
+}
+
+/** Drop cached events for unchecked calendars belonging to this Google token. */
+export function clearUnselectedGoogleCalendarEvents(
+	profileId: number | undefined,
+	calendarIds: string[]
+): void {
+	if (calendarIds.length === 0) return;
+	const placeholders = calendarIds.map(() => '?').join(', ');
+	getDb()
+		.prepare(
+			`DELETE FROM events WHERE calendar_id IN (
+				SELECT id FROM calendars
+				WHERE provider = 'google' AND profile_id IS ? AND external_id IN (${placeholders})
+			)`
+		)
+		.run(profileId ?? null, ...calendarIds);
+}
+
 /** Replace every Google identity and its cached calendars/events atomically. */
 export function replaceGoogleAccount(token: StoredToken): void {
 	const db = getDb();
@@ -498,6 +567,33 @@ export function getSyncedEventsLean(
 		location: r.location ?? undefined,
 		overridden: !!r.overridden
 	}));
+}
+
+/** Fetch sensitive description and calendar label only when an event is opened. */
+export function getSyncedEventDetails(
+	id: number
+): { provider: string; calendarName: string | null; description?: string } | null {
+	if (!dbExists()) return null;
+	const row = getDb()
+		.prepare(
+			`SELECT c.provider, c.name AS calendar_name, e.description_encrypted
+			 FROM events e
+			 JOIN calendars c ON c.id = e.calendar_id
+			 WHERE e.id = ?`
+		)
+		.get(id) as
+		| {
+				provider: string;
+				calendar_name: string | null;
+				description_encrypted: Buffer | null;
+		  }
+		| undefined;
+	if (!row) return null;
+	return {
+		provider: row.provider,
+		calendarName: row.calendar_name,
+		description: row.description_encrypted ? decryptString(row.description_encrypted) : undefined
+	};
 }
 
 // Re-export blob helpers for callers that need them.

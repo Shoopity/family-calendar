@@ -165,5 +165,18 @@ export const migrations: Migration[] = [
 			DROP TABLE oauth_tokens;
 			ALTER TABLE oauth_tokens_new RENAME TO oauth_tokens;
 		`
+	},
+	{
+		version: 8,
+		name: 'google_calendar_selections',
+		sql: `
+			CREATE TABLE google_calendar_selections (
+				account_email TEXT NOT NULL,
+				calendar_external_id TEXT NOT NULL,
+				selected INTEGER NOT NULL DEFAULT 0,
+				updated_at INTEGER NOT NULL,
+				PRIMARY KEY (account_email, calendar_external_id)
+			);
+		`
 	}
 ];
