@@ -1,13 +1,6 @@
 <script lang="ts">
-	/**
-	 * One Google account for the whole household rather than any one person —
-	 * for a family/shared calendar nobody individually owns. Per-person
-	 * accounts are a separate thing entirely (GoogleCalendarConnect, on each
-	 * person's own card under Family) and never shown here: mixing the two
-	 * into one status list is what made an orphaned per-profile connection
-	 * once read as a second, confusing "place" for Google accounts instead of
-	 * what it actually was.
-	 */
+	import { page } from '$app/state';
+	/** The dashboard's active Google account; switching replaces its cached Google calendars. */
 	import { RefreshCw, Link2, Link2Off } from 'lucide-svelte';
 	import GoogleCredentialsForm from './GoogleCredentialsForm.svelte';
 
@@ -18,9 +11,7 @@
 	};
 
 	let status = $state<Status | null>(null);
-	let userCode = $state<string | null>(null);
-	let verificationUrl = $state<string | null>(null);
-	let polling = $state(false);
+	let connecting = $state(false);
 	let message = $state('');
 	let syncing = $state(false);
 	// Credentials can be present but wrong, so this has to be reachable when
@@ -28,51 +19,47 @@
 	let showCreds = $state(false);
 
 	async function loadStatus() {
-		const res = await fetch('/api/google/status');
-		if (res.ok) status = await res.json();
+		try {
+			const res = await fetch('/api/google/status');
+			if (!res.ok) throw new Error('Could not load Google account status.');
+			status = await res.json();
+			if (status?.connected && !status.account) {
+				const calendarsRes = await fetch('/api/google/calendars');
+				if (!calendarsRes.ok) throw new Error('Could not load the connected Google account.');
+				const calendars = await calendarsRes.json();
+				if (calendars.accountEmail) status.account = calendars.accountEmail;
+			}
+		} catch (e) {
+			message = e instanceof Error ? e.message : 'Could not load Google account status.';
+		}
 	}
-	let pollTimer: ReturnType<typeof setTimeout>;
 	$effect(() => {
 		loadStatus();
-		return () => clearTimeout(pollTimer);
+	});
+	$effect(() => {
+		if (page.url.searchParams.get('googleConnected') === '1') {
+			message = 'Google Calendar connected successfully.';
+		} else if (page.url.searchParams.get('googleError') === 'denied') {
+			message = 'Google sign-in was cancelled. Try again when you are ready.';
+		}
 	});
 
 	async function connect() {
 		message = '';
-		const res = await fetch('/api/google/connect', { method: 'POST' });
-		if (!res.ok) {
-			message = (await res.json().catch(() => ({})))?.message ?? 'Could not start sign-in.';
-			return;
+		connecting = true;
+		try {
+			const res = await fetch('/api/google/connect', { method: 'POST' });
+			if (!res.ok) {
+				message = (await res.json().catch(() => ({})))?.message ?? 'Could not start sign-in.';
+				connecting = false;
+				return;
+			}
+			const { authorizationUrl } = await res.json();
+			window.location.assign(authorizationUrl);
+		} catch (e) {
+			message = e instanceof Error ? e.message : 'Could not start Google sign-in.';
+			connecting = false;
 		}
-		const dc = await res.json();
-		userCode = dc.userCode;
-		verificationUrl = dc.verificationUrl;
-		polling = true;
-		poll(dc.deviceCode, (dc.interval ?? 5) * 1000);
-	}
-
-	async function poll(deviceCode: string, intervalMs: number) {
-		const res = await fetch('/api/google/poll', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ deviceCode })
-		});
-		const r = await res.json().catch(() => ({ status: 'expired' }));
-		if (r.status === 'granted') {
-			polling = false;
-			userCode = null;
-			message = `Connected! Synced ${r.synced ?? 0} events.`;
-			await loadStatus();
-			return;
-		}
-		if (r.status === 'denied' || r.status === 'expired') {
-			polling = false;
-			userCode = null;
-			message = 'Sign-in was not completed. Try again.';
-			return;
-		}
-		const next = r.status === 'slow_down' ? intervalMs + 5000 : intervalMs;
-		pollTimer = setTimeout(() => poll(deviceCode, next), next);
 	}
 
 	async function syncNow() {
@@ -88,14 +75,22 @@
 	}
 
 	async function disconnect() {
-		await fetch('/api/google/disconnect', { method: 'POST' });
 		message = '';
-		await loadStatus();
+		try {
+			const res = await fetch('/api/google/disconnect', { method: 'POST' });
+			if (!res.ok) {
+				const result = await res.json().catch(() => ({}));
+				throw new Error(result.message ?? 'Could not disconnect Google Calendar.');
+			}
+			await loadStatus();
+		} catch (e) {
+			message = e instanceof Error ? e.message : 'Could not disconnect Google Calendar.';
+		}
 	}
 </script>
 
 <div class="gc">
-	<p class="type-label head"><Link2 size={16} /> Shared account</p>
+	<p class="type-label head"><Link2 size={16} /> Connected Google account</p>
 
 	{#if !status}
 		<p class="type-body sub">Checking…</p>
@@ -107,32 +102,32 @@
 	{:else if status?.connected}
 		<div class="connected">
 			<span class="badge ok"
-				><Link2 size={16} /> Shared account connected{status.account
-					? ` · ${status.account}`
-					: ''}</span
+				><Link2 size={16} /> {status.account ?? 'Google account connected'}</span
 			>
 			<div class="actions">
 				<button type="button" class="btn" disabled={syncing} onclick={syncNow}>
 					<RefreshCw size={16} />
 					{syncing ? 'Syncing…' : 'Sync now'}
 				</button>
+				<button type="button" class="btn primary" disabled={connecting} onclick={connect}>
+					<Link2 size={16} />
+					{connecting ? 'Opening Google…' : 'Switch account'}
+				</button>
 				<button type="button" class="btn ghost" onclick={disconnect}>
 					<Link2Off size={16} /> Disconnect
 				</button>
 			</div>
 		</div>
-	{:else if polling && userCode}
-		<div class="pairing">
-			<p class="type-body">
-				On another device, go to <strong>{verificationUrl}</strong> and enter:
-			</p>
-			<div class="code">{userCode}</div>
-			<p class="type-caption sub">Waiting for you to approve…</p>
-		</div>
 	{:else if status?.configured}
-		<button type="button" class="btn primary" onclick={connect}
-			><Link2 size={16} /> Connect a shared account</button
-		>
+		<div class="connect-prompt">
+			<p class="type-caption sub">
+				Sign in once in the Raspberry Pi's browser; Google returns here after approval.
+			</p>
+			<button type="button" class="btn primary" disabled={connecting} onclick={connect}>
+				<Link2 size={16} />
+				{connecting ? 'Opening Google…' : 'Connect a shared account'}
+			</button>
+		</div>
 	{/if}
 
 	{#if message}<p class="type-caption msg">{message}</p>{/if}
@@ -221,20 +216,11 @@
 	.btn:disabled {
 		opacity: 0.5;
 	}
-	.pairing {
+	.connect-prompt {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-2);
 		align-items: flex-start;
-	}
-	.code {
-		font-family: ui-monospace, monospace;
-		font-size: var(--text-3xl);
-		font-weight: var(--weight-bold);
-		letter-spacing: 0.1em;
-		padding: 8px 16px;
-		border-radius: var(--radius-md);
-		background: var(--color-surface-elevated);
 	}
 	.msg {
 		color: var(--color-text-secondary);

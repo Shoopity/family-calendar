@@ -1,0 +1,98 @@
+import { error, json } from '@sveltejs/kit';
+import { z } from 'zod';
+import { insertEvent, listCalendars, updateEvent } from '$lib/server/google';
+import { getCalendarById, getEventCalendarExternalId } from '$lib/server/db/repo';
+import { runGoogleAccountOperation, validGoogleAccessToken, syncGoogle } from '$lib/server/sync';
+import { publishLive } from '$lib/server/live';
+import { logEvent } from '$lib/server/debugLog';
+import type { RequestHandler } from './$types';
+
+const Body = z.object({
+	calendarId: z.number().int().positive().optional(),
+	eventId: z.number().int().positive().optional(),
+	title: z.string().trim().min(1).max(120),
+	startTs: z.number().int(),
+	endTs: z.number().int(),
+	allDay: z.boolean(),
+	location: z.string().trim().max(120).optional()
+});
+
+/** Create or update an event only on a calendar this Google account owns. */
+export const POST: RequestHandler = async ({ request }) => {
+	await runGoogleAccountOperation(async () => {
+		const parsed = Body.safeParse(await request.json().catch(() => null));
+		if (!parsed.success) throw error(400, 'Enter a title and valid event times.');
+		const input = parsed.data;
+		if (input.endTs <= input.startTs) throw error(400, 'The event end must be after its start.');
+
+		const accessToken = await validGoogleAccessToken();
+		if (!accessToken)
+			throw error(401, 'Connect a Google account before saving to Google Calendar.');
+
+		let externalEventId: string | undefined;
+		let externalCalendarId: string;
+
+		if (input.eventId !== undefined) {
+			const ref = getEventCalendarExternalId(input.eventId);
+			if (!ref) throw error(404, 'The Google event is no longer available.');
+			const calendar = getCalendarById(ref.calendarId);
+			if (!calendar || calendar.provider !== 'google') {
+				throw error(403, 'Only Google Calendar events can be edited here.');
+			}
+			externalCalendarId = calendar.externalId;
+			externalEventId = ref.externalId;
+		} else {
+			if (input.calendarId === undefined) throw error(400, 'Choose a Google Calendar.');
+			const calendar = getCalendarById(input.calendarId);
+			if (!calendar || calendar.provider !== 'google') {
+				throw error(403, 'Choose a Google Calendar you own.');
+			}
+			externalCalendarId = calendar.externalId;
+		}
+
+		let ownedCalendars;
+		try {
+			ownedCalendars = (await listCalendars(accessToken)).filter(
+				(calendar) => calendar.accessRole === 'owner'
+			);
+		} catch (e) {
+			throw error(
+				502,
+				e instanceof Error ? e.message : 'Could not verify Google Calendar ownership.'
+			);
+		}
+		if (!ownedCalendars.some((calendar) => calendar.id === externalCalendarId)) {
+			throw error(
+				403,
+				'This Google account does not own that calendar. Shared calendars are view-only.'
+			);
+		}
+
+		const event = {
+			title: input.title,
+			startTs: input.startTs,
+			endTs: input.endTs,
+			allDay: input.allDay,
+			location: input.location || undefined
+		};
+		try {
+			if (externalEventId) {
+				await updateEvent(accessToken, externalCalendarId, externalEventId, event);
+			} else {
+				await insertEvent(accessToken, externalCalendarId, event);
+			}
+		} catch (e) {
+			throw error(502, e instanceof Error ? e.message : 'Google Calendar rejected the save.');
+		}
+	});
+
+	try {
+		await syncGoogle();
+	} catch (e) {
+		logEvent('google.events.postSaveSyncFailed', {
+			detail: e instanceof Error ? e.message : String(e)
+		});
+	}
+	publishLive();
+	return json({ ok: true });
+};

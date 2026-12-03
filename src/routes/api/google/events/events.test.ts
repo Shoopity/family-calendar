@@ -1,0 +1,116 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+	getCalendarById: vi.fn(),
+	getEventCalendarExternalId: vi.fn(),
+	insertEvent: vi.fn(),
+	listCalendars: vi.fn(),
+	updateEvent: vi.fn(),
+	validGoogleAccessToken: vi.fn(),
+	syncGoogle: vi.fn(),
+	publishLive: vi.fn(),
+	logEvent: vi.fn()
+}));
+
+vi.mock('$lib/server/db/repo', () => ({
+	getCalendarById: mocks.getCalendarById,
+	getEventCalendarExternalId: mocks.getEventCalendarExternalId
+}));
+vi.mock('$lib/server/google', () => ({
+	insertEvent: mocks.insertEvent,
+	listCalendars: mocks.listCalendars,
+	updateEvent: mocks.updateEvent
+}));
+vi.mock('$lib/server/sync', () => ({
+	validGoogleAccessToken: mocks.validGoogleAccessToken,
+	runGoogleAccountOperation: (operation: () => Promise<unknown>) => operation(),
+	syncGoogle: mocks.syncGoogle
+}));
+vi.mock('$lib/server/live', () => ({ publishLive: mocks.publishLive }));
+vi.mock('$lib/server/debugLog', () => ({ logEvent: mocks.logEvent }));
+
+import { POST } from './+server';
+
+const post = POST as (event: { request: Request }) => Promise<Response>;
+
+function request(body: object) {
+	return new Request('http://localhost/api/google/events', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(body)
+	});
+}
+
+describe('POST /api/google/events', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mocks.validGoogleAccessToken.mockResolvedValue('access-token');
+		mocks.getCalendarById.mockReturnValue({
+			id: 12,
+			provider: 'google',
+			externalId: 'wife@example.com'
+		});
+		mocks.listCalendars.mockResolvedValue([
+			{ id: 'wife@example.com', summary: 'Wife', accessRole: 'owner' }
+		]);
+		mocks.insertEvent.mockResolvedValue({ id: 'created-event' });
+		mocks.updateEvent.mockResolvedValue(undefined);
+		mocks.syncGoogle.mockResolvedValue(1);
+	});
+
+	it('refuses to write to a shared read-only calendar', async () => {
+		mocks.listCalendars.mockResolvedValue([
+			{ id: 'wife@example.com', summary: 'Shared', accessRole: 'reader' }
+		]);
+		await expect(
+			post({
+				request: request({
+					calendarId: 12,
+					title: 'Family dinner',
+					startTs: 100,
+					endTs: 200,
+					allDay: false
+				})
+			})
+		).rejects.toMatchObject({ status: 403 });
+		expect(mocks.insertEvent).not.toHaveBeenCalled();
+	});
+
+	it('creates on an owned calendar and updates synced Google events', async () => {
+		const created = await post({
+			request: request({
+				calendarId: 12,
+				title: 'Family dinner',
+				startTs: 100,
+				endTs: 200,
+				allDay: false
+			})
+		});
+		expect(created.status).toBe(200);
+		expect(mocks.insertEvent).toHaveBeenCalledWith(
+			'access-token',
+			'wife@example.com',
+			expect.objectContaining({ title: 'Family dinner' })
+		);
+		mocks.getEventCalendarExternalId.mockReturnValue({
+			calendarId: 12,
+			externalId: 'existing-event'
+		});
+		const updated = await post({
+			request: request({
+				eventId: 44,
+				title: 'Updated appointment',
+				startTs: 300,
+				endTs: 400,
+				allDay: false
+			})
+		});
+		expect(updated.status).toBe(200);
+		expect(mocks.updateEvent).toHaveBeenCalledWith(
+			'access-token',
+			'wife@example.com',
+			'existing-event',
+			expect.objectContaining({ title: 'Updated appointment' })
+		);
+	});
+});

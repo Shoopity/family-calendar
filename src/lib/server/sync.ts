@@ -10,8 +10,10 @@ import {
 import { fetchIcsEvents, type IcsEvent } from './ical';
 import {
 	clearCalendarEvents,
+	clearGoogleAccount as clearGoogleAccountRepo,
 	getCalendars,
 	getOAuthToken,
+	replaceGoogleAccount as replaceGoogleAccountRepo,
 	saveOAuthToken,
 	setCalendarSynced,
 	upsertCalendar,
@@ -20,6 +22,31 @@ import {
 	getAllGoogleTokens
 } from './db/repo';
 import { loadConfig } from './config';
+import type { StoredToken } from './db/repo';
+
+let googleOperationQueue: Promise<void> = Promise.resolve();
+
+export function runGoogleAccountOperation<T>(operation: () => Promise<T>): Promise<T> {
+	const result = googleOperationQueue.then(operation, operation);
+	googleOperationQueue = result.then(
+		() => {},
+		() => {}
+	);
+	return result;
+}
+
+/** Replace the connected account only after any old-account sync has finished. */
+export function replaceGoogleAccount(token: StoredToken): Promise<void> {
+	return runGoogleAccountOperation(async () => replaceGoogleAccountRepo(token));
+}
+
+export function clearGoogleAccount(): Promise<void> {
+	return runGoogleAccountOperation(async () => clearGoogleAccountRepo());
+}
+
+export function saveGoogleProfileToken(token: StoredToken): Promise<void> {
+	return runGoogleAccountOperation(async () => saveOAuthToken(token));
+}
 
 /** The window we sync events within: 2 weeks back, 6 weeks forward. */
 function syncWindow(): { min: Date; max: Date } {
@@ -32,7 +59,7 @@ function syncWindow(): { min: Date; max: Date } {
 }
 
 /** Return a valid Google access token, refreshing (and persisting) if needed. */
-async function validGoogleAccessToken(profileId?: number): Promise<string | null> {
+export async function validGoogleAccessToken(profileId?: number): Promise<string | null> {
 	const token = getOAuthToken(GOOGLE_PROVIDER, profileId);
 	if (!token) return null;
 	const now = Math.floor(Date.now() / 1000);
@@ -94,7 +121,7 @@ async function syncGoogleForProfile(profileId?: number): Promise<number> {
 	return count;
 }
 
-export async function syncGoogle(): Promise<number> {
+async function syncGoogleUnqueued(): Promise<number> {
 	if (!isGoogleConfigured()) return 0;
 
 	const tokens = getAllGoogleTokens();
@@ -106,6 +133,10 @@ export async function syncGoogle(): Promise<number> {
 	}
 
 	return totalCount;
+}
+
+export function syncGoogle(): Promise<number> {
+	return runGoogleAccountOperation(syncGoogleUnqueued);
 }
 
 /**

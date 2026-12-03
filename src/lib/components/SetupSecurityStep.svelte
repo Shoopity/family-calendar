@@ -106,8 +106,8 @@
 <div class="grp">
 	<h2 class="type-label grp-h">Google Calendar</h2>
 	<p class="type-caption sub">
-		Paste the OAuth client for this device (a “TVs and Limited Input” client from the Google Cloud
-		console). Each person connects their own Google account afterwards, from Settings.
+		Paste a “Desktop app” OAuth client from the Google Cloud console. After setup, sign in with
+		Google from Calendar accounts in Settings on the Raspberry Pi.
 	</p>
 	<label class="field">
 		<span class="type-label">Client ID</span>

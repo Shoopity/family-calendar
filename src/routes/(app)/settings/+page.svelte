@@ -726,16 +726,13 @@
 			</div>
 		</section>
 
-		<!-- Calendars: shared/linked calendars. Each person's own Google account
-		     connects from their own card in Family above, not here — putting a
-		     second, parallel list of the same people here too is exactly the
-		     "two places" confusion this card used to cause. -->
+		<!-- Shared Google account and linked calendar sources. -->
 		<section class="card">
 			<div class="cardhead">
 				<h2 class="type-heading">Calendars</h2>
 				<p class="type-caption sub">
-					Connect each person's Google account from their own card in Family, above. Shared and
-					linked calendars live here.
+					Connect the Google account used for creating and editing events on this dashboard. Linked
+					calendars and calendars shared with that account stay view-only.
 				</p>
 			</div>
 			<CalendarLinks />

@@ -93,6 +93,26 @@ export function deleteOAuthToken(provider: string, profileId?: number): void {
 		.run(provider, profileId ?? null);
 }
 
+function clearGoogleAccountData(db: ReturnType<typeof getDb>): void {
+	db.prepare('DELETE FROM oauth_tokens WHERE provider = ?').run('google');
+	db.prepare('DELETE FROM calendars WHERE provider = ?').run('google');
+}
+
+/** Remove every Google identity and its cached calendars/events atomically. */
+export function clearGoogleAccount(): void {
+	const db = getDb();
+	db.transaction(() => clearGoogleAccountData(db))();
+}
+
+/** Replace every Google identity and its cached calendars/events atomically. */
+export function replaceGoogleAccount(token: StoredToken): void {
+	const db = getDb();
+	db.transaction(() => {
+		clearGoogleAccountData(db);
+		saveOAuthToken({ ...token, provider: 'google', profileId: undefined });
+	})();
+}
+
 // --- Calendars + events ---
 
 export function upsertCalendar(c: {
@@ -161,6 +181,10 @@ export function getCalendars(provider?: string): CalendarRow[] {
 		lastSync: r.last_sync,
 		isBirthdays: !!r.is_birthdays
 	}));
+}
+
+export function getCalendarById(id: number): CalendarRow | null {
+	return getCalendars().find((calendar) => calendar.id === id) ?? null;
 }
 
 export function setCalendarSynced(id: number): void {
@@ -323,7 +347,7 @@ export interface EventRow {
 }
 
 const EVENT_SELECT = `
-	e.id, e.calendar_id, e.title, e.description_encrypted,
+	e.id, e.calendar_id, c.provider, e.title, e.description_encrypted,
 	COALESCE(o.start_ts, e.start_ts) AS start_ts,
 	COALESCE(o.end_ts, e.end_ts) AS end_ts,
 	COALESCE(o.all_day, e.all_day) AS all_day,
@@ -427,6 +451,9 @@ export function getSyncedEventsLean(
 	to: number
 ): Array<{
 	id: number;
+	sourceCalendarId: number;
+	sourceEventId: number;
+	sourceProvider: string;
 	profileIds: number[];
 	startTs: number;
 	endTs: number;
@@ -442,6 +469,8 @@ export function getSyncedEventsLean(
 		)
 		.all(to, from) as Array<{
 		id: number;
+		calendar_id: number;
+		provider: string;
 		start_ts: number;
 		end_ts: number;
 		all_day: number;
@@ -454,6 +483,9 @@ export function getSyncedEventsLean(
 	}>;
 	return rows.map((r) => ({
 		id: r.id,
+		sourceCalendarId: r.calendar_id,
+		sourceEventId: r.id,
+		sourceProvider: r.provider,
 		profileIds: resolveProfileIds(
 			r.override_profile_ids_json,
 			r.auto_profile_ids_json,

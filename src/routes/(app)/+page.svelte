@@ -5,11 +5,13 @@
 	import { startOfWeek } from '$lib/time';
 	import ProfilePill from '$lib/components/ProfilePill.svelte';
 	import WeekGrid from '$lib/components/WeekGrid.svelte';
+	import MonthGrid from '$lib/components/MonthGrid.svelte';
 	import EventEditor from '$lib/components/EventEditor.svelte';
 	import QuickAddQr from '$lib/components/QuickAddQr.svelte';
 	import { ChevronLeft, ChevronRight, ChevronDown, Plus } from 'lucide-svelte';
 
-	let weekOffset = $state(0);
+	let viewDate = $state(new Date());
+	let viewMode = $state<'week' | 'month'>('week');
 
 	// Which day it is, kept fresh — `weekStart` below decides Sunday's special
 	// range from this, and a plain `new Date()` read inside a $derived only
@@ -24,25 +26,67 @@
 		return () => clearInterval(iv);
 	});
 
-	// Local-event editor + QR quick-add.
+	// Local and owned-Google event editor + QR quick-add.
 	let editorOpen = $state(false);
 	let editing = $state<LocalEvent | null>(null);
+	let editingGoogle = $state<FamilyEvent | null>(null);
 	let qrOpen = $state(false);
+	let ownedGoogleCalendarIds = $state<number[]>([]);
+	let googleCalendarError = $state('');
+
+	$effect(() => {
+		let active = true;
+		fetch('/api/google/calendars')
+			.then(async (res) => {
+				const result = await res.json();
+				if (!res.ok) throw new Error(result.message ?? 'Could not load Google calendars.');
+				if (active) {
+					ownedGoogleCalendarIds = (result.calendars ?? []).map(
+						(calendar: { id: number }) => calendar.id
+					);
+					googleCalendarError = '';
+				}
+			})
+			.catch((e: unknown) => {
+				if (active) {
+					googleCalendarError = e instanceof Error ? e.message : 'Could not load Google calendars.';
+				}
+			});
+		return () => {
+			active = false;
+		};
+	});
 
 	function openNew() {
 		editing = null;
+		editingGoogle = null;
 		editorOpen = true;
 	}
 	function onEventClick(e: FamilyEvent) {
 		// Only user-created local events are editable on the display.
-		if (family.readOnly || !family.isLocalEventId(e.id)) return;
-		const localId = family.localIdOf(e.id);
-		editing = family.localEvents.find((x) => x.id === localId) ?? null;
-		if (editing) editorOpen = true;
+		if (family.readOnly) return;
+		if (family.isLocalEventId(e.id)) {
+			const localId = family.localIdOf(e.id);
+			editing = family.localEvents.find((x) => x.id === localId) ?? null;
+			editingGoogle = null;
+			if (editing) editorOpen = true;
+			return;
+		}
+		if (
+			e.sourceProvider === 'google' &&
+			e.sourceCalendarId !== undefined &&
+			e.sourceEventId !== undefined &&
+			ownedGoogleCalendarIds.includes(e.sourceCalendarId)
+		) {
+			editing = null;
+			editingGoogle = e;
+			editorOpen = true;
+		}
 	}
 	function closeEditor() {
 		editorOpen = false;
 		editing = null;
+		editingGoogle = null;
 	}
 
 	const weekStart = $derived.by(() => {
@@ -53,26 +97,70 @@
 		// finishing through Tue of next week — so it still closes out the
 		// last few days of this week but also previews what's coming next
 		// week, which is the more useful thing to see stood in front of the
-		// display on a Sunday. Only for the current week (weekOffset 0);
-		// navigating to a past/future week always shows a plain Mon-Sun.
-		if (weekOffset === 0 && today.getDay() === 0) {
+		// display on a Sunday. Navigating away shows a plain Mon-Sun.
+		if (viewDate.toDateString() === today.toDateString() && today.getDay() === 0) {
 			const wed = new Date(today);
 			wed.setHours(0, 0, 0, 0);
 			wed.setDate(wed.getDate() - 4);
 			return wed;
 		}
-		const base = startOfWeek(today, family.config.view.weekStartsOn);
-		base.setDate(base.getDate() + weekOffset * 7);
-		return base;
+		return startOfWeek(viewDate, family.config.view.weekStartsOn);
 	});
 
+	const monthStart = $derived(new Date(viewDate.getFullYear(), viewDate.getMonth(), 1));
 	const rangeLabel = $derived.by(() => {
+		if (viewMode === 'month') {
+			return monthStart.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+		}
 		const end = new Date(weekStart);
 		end.setDate(end.getDate() + 6);
 		const fmt = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 		return `${fmt(weekStart)} – ${fmt(end)}`;
 	});
+
+	function movePeriod(amount: number) {
+		const next = new Date(viewDate);
+		if (viewMode === 'week') next.setDate(next.getDate() + amount * 7);
+		else {
+			next.setDate(1);
+			next.setMonth(next.getMonth() + amount);
+		}
+		viewDate = next;
+	}
+
+	function goToToday() {
+		viewDate = new Date(now);
+	}
+
+	const activePointers = new Map<number, { x: number; y: number }>();
+	let swipeStart: { id: number; x: number; y: number } | null = null;
+
+	function onPointerDown(e: PointerEvent) {
+		if (e.pointerType !== 'touch') return;
+		activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		if (activePointers.size === 1) swipeStart = { id: e.pointerId, x: e.clientX, y: e.clientY };
+		else swipeStart = null;
+	}
+
+	function onPointerUp(e: PointerEvent, cancelled = false) {
+		if (!activePointers.has(e.pointerId)) return;
+		if (!cancelled && swipeStart?.id === e.pointerId && activePointers.size === 1) {
+			const dx = e.clientX - swipeStart.x;
+			const dy = e.clientY - swipeStart.y;
+			if (Math.abs(dx) >= 60 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+				movePeriod(dx < 0 ? 1 : -1);
+			}
+		}
+		activePointers.delete(e.pointerId);
+		if (activePointers.size === 0) swipeStart = null;
+	}
+
+	function onPointerCancel(e: PointerEvent) {
+		onPointerUp(e, true);
+	}
 </script>
+
+<svelte:window onpointerup={onPointerUp} onpointercancel={onPointerCancel} />
 
 <div class="week-view">
 	<div class="cal-header">
@@ -84,6 +172,22 @@
 
 		<div class="controls">
 			<span class="range type-label">{rangeLabel}</span>
+			<div class="view-toggle" role="group" aria-label="Calendar view">
+				<button
+					class="view-button type-label"
+					class:active={viewMode === 'week'}
+					type="button"
+					aria-pressed={viewMode === 'week'}
+					onclick={() => (viewMode = 'week')}>Week</button
+				>
+				<button
+					class="view-button type-label"
+					class:active={viewMode === 'month'}
+					type="button"
+					aria-pressed={viewMode === 'month'}
+					onclick={() => (viewMode = 'month')}>Month</button
+				>
+			</div>
 			<button class="ctrl pressable type-label" type="button">
 				Schedule <ChevronDown size={15} />
 			</button>
@@ -94,19 +198,19 @@
 				<button
 					class="navbtn pressable"
 					type="button"
-					aria-label="Previous week"
-					onclick={() => (weekOffset -= 1)}
+					aria-label={viewMode === 'week' ? 'Previous week' : 'Previous month'}
+					onclick={() => movePeriod(-1)}
 				>
 					<ChevronLeft size={18} />
 				</button>
-				<button class="today pressable type-label" type="button" onclick={() => (weekOffset = 0)}>
+				<button class="today pressable type-label" type="button" onclick={goToToday}>
 					Today
 				</button>
 				<button
 					class="navbtn pressable"
 					type="button"
-					aria-label="Next week"
-					onclick={() => (weekOffset += 1)}
+					aria-label={viewMode === 'week' ? 'Next week' : 'Next month'}
+					onclick={() => movePeriod(1)}
 				>
 					<ChevronRight size={18} />
 				</button>
@@ -114,9 +218,27 @@
 		</div>
 	</div>
 
-	<div class="grid-wrap">
-		<WeekGrid {weekStart} events={family.data.events} days={7} {onEventClick} />
+	<div
+		class="grid-wrap"
+		data-native-scroll
+		role="region"
+		aria-label="Calendar"
+		onpointerdown={onPointerDown}
+	>
+		{#if viewMode === 'week'}
+			<WeekGrid {weekStart} events={family.data.events} days={7} {onEventClick} />
+		{:else}
+			<MonthGrid
+				month={monthStart}
+				events={family.data.events}
+				weekStartsOn={family.config.view.weekStartsOn}
+				{onEventClick}
+			/>
+		{/if}
 	</div>
+	{#if googleCalendarError}
+		<p class="type-caption calendar-error">{googleCalendarError}</p>
+	{/if}
 </div>
 
 {#if !family.readOnly}
@@ -156,7 +278,12 @@
 {/if}
 
 {#if editorOpen}
-	<EventEditor existing={editing} onClose={closeEditor} onSaved={closeEditor} />
+	<EventEditor
+		existing={editing}
+		existingGoogle={editingGoogle}
+		onClose={closeEditor}
+		onSaved={closeEditor}
+	/>
 {/if}
 {#if qrOpen}
 	<QuickAddQr onClose={() => (qrOpen = false)} />
@@ -207,6 +334,9 @@
 		flex: 1;
 		min-height: 0;
 	}
+	.calendar-error {
+		color: var(--color-accent-warning);
+	}
 	.cal-header {
 		display: flex;
 		align-items: center;
@@ -224,6 +354,25 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-3);
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+	.view-toggle {
+		display: inline-flex;
+		gap: 2px;
+		padding: 3px;
+		border-radius: var(--radius-pill);
+		background: var(--color-surface);
+		box-shadow: var(--shadow-card);
+	}
+	.view-button {
+		padding: 5px 10px;
+		border-radius: var(--radius-pill);
+		color: var(--color-text-secondary);
+	}
+	.view-button.active {
+		background: var(--color-text-primary);
+		color: var(--color-surface);
 	}
 	.range {
 		color: var(--color-text-secondary);
