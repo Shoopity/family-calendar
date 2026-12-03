@@ -91,6 +91,41 @@ const ViewPrefsSchema = z
 	})
 	.prefault({});
 
+const CalendarBackgroundImageSchema = z.discriminatedUnion('type', [
+	z.object({
+		type: z.literal('photo'),
+		photoId: z.number().int().positive()
+	}),
+	z.object({
+		type: z.literal('url'),
+		url: z
+			.string()
+			.trim()
+			.max(2048)
+			.url()
+			.refine((value) => {
+				try {
+					const url = new URL(value);
+					return url.protocol === 'https:' && !url.username && !url.password;
+				} catch {
+					return false;
+				}
+			}, 'Image URLs must use HTTPS.')
+	})
+]);
+
+const CalendarBackgroundSchema = z
+	.object({
+		defaultImage: CalendarBackgroundImageSchema.nullable().default(null),
+		monthlyImages: z
+			.partialRecord(
+				z.enum(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']),
+				CalendarBackgroundImageSchema
+			)
+			.default({})
+	})
+	.prefault({});
+
 const SleepWindowSchema = z
 	.object({
 		start: z.string().default('21:00'),
@@ -155,6 +190,7 @@ export const AppConfigSchema = z
 	.object({
 		features: FeatureFlagsSchema,
 		view: ViewPrefsSchema,
+		calendarBackground: CalendarBackgroundSchema,
 		sleep: SleepWindowSchema,
 		screensaver: ScreensaverSchema,
 		kiosk: KioskPrefsSchema,

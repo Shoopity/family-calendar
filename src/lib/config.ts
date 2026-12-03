@@ -55,6 +55,15 @@ export interface ViewPrefs {
 	orientation: Orientation;
 }
 
+export type CalendarBackgroundImage =
+	{ type: 'photo'; photoId: number } | { type: 'url'; url: string };
+
+export interface CalendarBackgroundPrefs {
+	defaultImage: CalendarBackgroundImage | null;
+	/** Month numbers 1–12, stored as JSON object keys. */
+	monthlyImages: Partial<Record<string, CalendarBackgroundImage>>;
+}
+
 export interface SleepWindow {
 	/** "HH:MM" 24h — screensaver/sleep mode engages. */
 	start: string;
@@ -109,6 +118,7 @@ export interface UpdatePrefs {
 export interface AppConfig {
 	features: FeatureFlags;
 	view: ViewPrefs;
+	calendarBackground: CalendarBackgroundPrefs;
 	sleep: SleepWindow;
 	screensaver: ScreensaverPrefs;
 	kiosk: KioskPrefs;
@@ -194,6 +204,10 @@ export const defaultConfig: AppConfig = {
 		weekStartsOn: 1,
 		clock24h: false,
 		orientation: 'auto'
+	},
+	calendarBackground: {
+		defaultImage: null,
+		monthlyImages: {}
 	},
 	sleep: {
 		start: '21:00',

@@ -8,12 +8,14 @@
 		month,
 		events,
 		weekStartsOn,
-		onEventClick
+		onEventClick,
+		onDayClick
 	}: {
 		month: Date;
 		events: FamilyEvent[];
 		weekStartsOn: 0 | 1;
 		onEventClick?: (e: FamilyEvent) => void;
+		onDayClick?: (date: Date) => void;
 	} = $props();
 
 	const days = $derived.by(() => {
@@ -54,7 +56,39 @@
 		const profile = event.profileIds.map((id) => family.profile(id)).find((p) => p !== undefined);
 		return profile ? tint(profile.color) : 'var(--color-accent-allday)';
 	}
+
+	const dayPointers = new Map<number, { x: number; y: number; button: HTMLButtonElement }>();
+	let suppressedDayButton: HTMLButtonElement | null = null;
+
+	function onDayPointerDown(event: PointerEvent, button: HTMLButtonElement) {
+		dayPointers.set(event.pointerId, { x: event.clientX, y: event.clientY, button });
+	}
+
+	function onDayPointerEnd(event: PointerEvent, cancelled = false) {
+		const start = dayPointers.get(event.pointerId);
+		if (!start) return;
+		dayPointers.delete(event.pointerId);
+		if (cancelled || Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 8) {
+			suppressedDayButton = start.button;
+			setTimeout(() => {
+				if (suppressedDayButton === start.button) suppressedDayButton = null;
+			}, 0);
+		}
+	}
+
+	function openWeek(date: Date, button: HTMLButtonElement) {
+		if (suppressedDayButton === button) {
+			suppressedDayButton = null;
+			return;
+		}
+		onDayClick?.(date);
+	}
 </script>
+
+<svelte:window
+	onpointerup={onDayPointerEnd}
+	onpointercancel={(event) => onDayPointerEnd(event, true)}
+/>
 
 <div class="month-grid">
 	<div class="weekday-row">
@@ -68,6 +102,13 @@
 			{@const isCurrentMonth = date.getMonth() === month.getMonth()}
 			{@const isToday = date.toDateString() === now.toDateString()}
 			<div class="day" class:outside={!isCurrentMonth} class:today={isToday}>
+				<button
+					class="day-tap"
+					type="button"
+					aria-label="Show week containing {date.toLocaleDateString()}"
+					onpointerdown={(event) => onDayPointerDown(event, event.currentTarget)}
+					onclick={(event) => openWeek(date, event.currentTarget)}
+				></button>
 				<span class="day-number type-caption">{date.getDate()}</span>
 				<div class="event-list">
 					{#each dateEvents.slice(0, 4) as event (event.id)}
@@ -78,7 +119,10 @@
 							title={`${event.title} — ${event.allDay ? 'All day' : formatClock(event.start, family.config.view.clock24h)}`}
 							aria-label={`${event.title}, ${event.allDay ? 'all day' : formatClock(event.start, family.config.view.clock24h)}`}
 							style:background={eventColor(event)}
-							onclick={() => onEventClick?.(event)}
+							onclick={(clickEvent) => {
+								clickEvent.stopPropagation();
+								onEventClick?.(event);
+							}}
 						>
 							{#if !event.allDay}<span class="event-time"
 									>{formatClock(event.start, family.config.view.clock24h)}</span
@@ -126,6 +170,7 @@
 		border-left: 1px solid var(--color-border-hairline);
 	}
 	.day {
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
@@ -134,10 +179,26 @@
 		border-right: 1px solid var(--color-border-hairline);
 		border-bottom: 1px solid var(--color-border-hairline);
 	}
+	.day-tap {
+		position: absolute;
+		inset: 0;
+		z-index: 0;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		cursor: pointer;
+		touch-action: pan-y;
+	}
+	.day-tap:focus-visible {
+		outline: 2px solid var(--color-text-primary);
+		outline-offset: -2px;
+	}
 	.day.outside {
 		background: color-mix(in srgb, var(--color-canvas) 62%, var(--color-surface));
 	}
 	.day-number {
+		position: relative;
+		z-index: 1;
 		align-self: flex-start;
 		display: grid;
 		place-items: center;
@@ -147,6 +208,7 @@
 		border-radius: var(--radius-pill);
 		color: var(--color-text-secondary);
 		font-variant-numeric: tabular-nums;
+		pointer-events: none;
 	}
 	.day.today .day-number {
 		background: var(--color-text-primary);
@@ -157,13 +219,17 @@
 		opacity: 0.65;
 	}
 	.event-list {
+		position: relative;
+		z-index: 1;
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
 		min-height: 0;
 		overflow: hidden;
+		pointer-events: none;
 	}
 	.event-chip {
+		pointer-events: auto;
 		display: flex;
 		gap: 4px;
 		align-items: baseline;

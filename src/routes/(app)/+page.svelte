@@ -10,10 +10,17 @@
 	import EventDetails from '$lib/components/EventDetails.svelte';
 	import EventEditor from '$lib/components/EventEditor.svelte';
 	import QuickAddQr from '$lib/components/QuickAddQr.svelte';
+	import {
+		getCalendarBackgroundForMonth,
+		getCalendarBackgroundImageUrl
+	} from '$lib/calendarBackground';
 	import { ChevronLeft, ChevronRight, ChevronDown, Plus } from 'lucide-svelte';
 
-	let viewDate = $state(new Date());
+	const initialNow = new Date();
+	let viewDate = $state(new Date(initialNow));
 	let viewMode = $state<'week' | 'month'>('week');
+	let followingToday = $state(true);
+	let zoomLevel = $state(2);
 
 	// Which day it is, kept fresh — `weekStart` below decides Sunday's special
 	// range from this, and a plain `new Date()` read inside a $derived only
@@ -22,10 +29,17 @@
 	// whatever week layout was true when it last happened to recompute —
 	// e.g. staying on Sunday's Wed-Sun/Mon-Tue view straight through Tuesday.
 	// Once a minute is plenty since only the day matters here, not the time.
-	let now = $state(new Date());
+	let now = $state(initialNow);
+	let lastObservedDay = initialNow.toDateString();
 	$effect(() => {
 		const iv = setInterval(() => (now = new Date()), 60_000);
 		return () => clearInterval(iv);
+	});
+	$effect(() => {
+		const currentDay = now.toDateString();
+		if (currentDay === lastObservedDay) return;
+		lastObservedDay = currentDay;
+		if (followingToday) viewDate = new Date(now);
 	});
 
 	// Local and owned-Google event editor + QR quick-add.
@@ -139,6 +153,16 @@
 	});
 
 	const monthStart = $derived(new Date(viewDate.getFullYear(), viewDate.getMonth(), 1));
+	const calendarBackgroundUrl = $derived.by(() => {
+		const monthDate = viewMode === 'month' ? monthStart : viewDate;
+		const image = getCalendarBackgroundForMonth(
+			family.config.calendarBackground,
+			monthDate.getMonth() + 1,
+			family.photoIds
+		);
+		return getCalendarBackgroundImageUrl(image, family.photoIds);
+	});
+
 	const rangeLabel = $derived.by(() => {
 		if (viewMode === 'month') {
 			return monthStart.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
@@ -157,6 +181,7 @@
 			next.setDate(1);
 			next.setMonth(next.getMonth() + amount);
 		}
+		followingToday = false;
 		viewDate = next;
 		if (!animateWeekSlide || !wasWeekView) return;
 		await tick();
@@ -169,8 +194,19 @@
 	}
 
 	function goToToday() {
+		now = new Date();
+		lastObservedDay = now.toDateString();
+		followingToday = true;
 		viewDate = new Date(now);
 		centerTimeRequest += 1;
+	}
+
+	function openWeekForDate(date: Date) {
+		const selectedDate = new Date(date);
+		selectedDate.setHours(0, 0, 0, 0);
+		followingToday = selectedDate.toDateString() === now.toDateString();
+		viewDate = selectedDate;
+		viewMode = 'week';
 	}
 
 	const activePointers = new Map<number, { x: number; y: number }>();
@@ -209,6 +245,12 @@
 <svelte:window onpointerup={onPointerUp} onpointercancel={onPointerCancel} />
 
 <div class="week-view">
+	{#if calendarBackgroundUrl}
+		<div class="calendar-background" aria-hidden="true">
+			<img src={calendarBackgroundUrl} alt="" draggable="false" />
+			<div class="background-shade"></div>
+		</div>
+	{/if}
 	<div class="cal-header">
 		<div class="pills">
 			{#each family.profiles as p (p.id)}
@@ -279,6 +321,7 @@
 				days={7}
 				{onEventClick}
 				centerRequest={centerTimeRequest}
+				bind:zoomLevel
 			/>
 		{:else}
 			<MonthGrid
@@ -286,6 +329,7 @@
 				events={family.data.events}
 				weekStartsOn={family.config.view.weekStartsOn}
 				{onEventClick}
+				onDayClick={openWeekForDate}
 			/>
 		{/if}
 	</div>
@@ -355,10 +399,32 @@
 
 <style>
 	.week-view {
+		position: relative;
+		isolation: isolate;
 		display: flex;
 		flex-direction: column;
 		height: 100%;
 		min-height: 0;
+	}
+	.calendar-background {
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		overflow: hidden;
+		pointer-events: none;
+	}
+	.calendar-background img,
+	.background-shade {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+	}
+	.calendar-background img {
+		object-fit: cover;
+	}
+	.background-shade {
+		background: color-mix(in srgb, var(--color-canvas) 86%, transparent);
 	}
 	.fabs {
 		position: fixed;

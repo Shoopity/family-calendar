@@ -30,3 +30,46 @@ describe('screensaver view configuration', () => {
 		).toBe(false);
 	});
 });
+
+describe('calendar background configuration', () => {
+	it('defaults to no background and accepts sparse monthly overrides', () => {
+		const defaults = PersistedConfigSchema.parse({});
+		expect(defaults.app.calendarBackground).toEqual({ defaultImage: null, monthlyImages: {} });
+
+		const config = PersistedConfigSchema.parse({
+			app: {
+				calendarBackground: {
+					defaultImage: { type: 'photo', photoId: 7 },
+					monthlyImages: {
+						'2': { type: 'url', url: 'https://example.com/february.jpg' },
+						'11': { type: 'photo', photoId: 12 }
+					}
+				}
+			}
+		});
+		expect(config.app.calendarBackground.monthlyImages['2']).toEqual({
+			type: 'url',
+			url: 'https://example.com/february.jpg'
+		});
+	});
+
+	it('rejects insecure URLs, credentials, and invalid month keys', () => {
+		for (const url of ['http://example.com/photo.jpg', 'https://user:pass@example.com/photo.jpg']) {
+			expect(
+				PersistedConfigSchema.safeParse({
+					app: { calendarBackground: { defaultImage: { type: 'url', url } } }
+				}).success
+			).toBe(false);
+		}
+
+		expect(
+			PersistedConfigSchema.safeParse({
+				app: {
+					calendarBackground: {
+						monthlyImages: { '13': { type: 'photo', photoId: 1 } }
+					}
+				}
+			}).success
+		).toBe(false);
+	});
+});

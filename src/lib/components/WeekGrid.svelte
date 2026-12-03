@@ -12,13 +12,15 @@
 		events,
 		days = 7,
 		onEventClick,
-		centerRequest = 0
+		centerRequest = 0,
+		zoomLevel = $bindable(2)
 	}: {
 		weekStart: Date;
 		events: FamilyEvent[];
 		days?: number;
 		onEventClick?: (e: FamilyEvent) => void;
 		centerRequest?: number;
+		zoomLevel?: number;
 	} = $props();
 
 	const columns = $derived(weekColumns(weekStart, days));
@@ -29,8 +31,7 @@
 
 	let timeScroll: HTMLDivElement;
 	let fitHourHeight = $state(32);
-	let zoom = $state(2);
-	const hourHeight = $derived(fitHourHeight * zoom);
+	const hourHeight = $derived(fitHourHeight * zoomLevel);
 	let previousCenterRequest = untrack(() => centerRequest);
 	let userScrolled = false;
 	const pointers = new Map<number, { x: number; y: number }>();
@@ -54,7 +55,7 @@
 		if (pointers.size === 2) {
 			const [a, b] = [...pointers.values()];
 			pinchStartDistance = Math.hypot(a.x - b.x, a.y - b.y);
-			pinchStartZoom = zoom;
+			pinchStartZoom = zoomLevel;
 		}
 	}
 
@@ -63,10 +64,7 @@
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pointers.size < 2 || pinchStartDistance <= 0) return;
 		const [a, b] = [...pointers.values()];
-		zoom = Math.min(
-			4,
-			Math.max(1, pinchStartZoom * (Math.hypot(a.x - b.x, a.y - b.y) / pinchStartDistance))
-		);
+		setZoom(pinchStartZoom * (Math.hypot(a.x - b.x, a.y - b.y) / pinchStartDistance));
 	}
 
 	function pointerUp(e: PointerEvent) {
@@ -75,7 +73,11 @@
 	}
 
 	function changeZoom(amount: number) {
-		zoom = Math.min(4, Math.max(1, zoom + amount));
+		setZoom(zoomLevel + amount);
+	}
+
+	function setZoom(value: number) {
+		zoomLevel = Math.min(4, Math.max(1, value));
 	}
 
 	function dayIndex(d: Date): number {
@@ -230,14 +232,14 @@
 				class="zoom-btn"
 				type="button"
 				aria-label="Zoom out"
-				disabled={zoom <= 1}
+				disabled={zoomLevel <= 1}
 				onclick={() => changeZoom(-0.25)}><Minus size={14} /></button
 			>
 			<button
 				class="zoom-btn"
 				type="button"
 				aria-label="Zoom in"
-				disabled={zoom >= 4}
+				disabled={zoomLevel >= 4}
 				onclick={() => changeZoom(0.25)}><Plus size={14} /></button
 			>
 		</div>
