@@ -1,16 +1,16 @@
 <script lang="ts">
 	import { family } from '$lib/stores/family.svelte';
 	import { screensaver } from '$lib/stores/screensaver.svelte';
+	import type { ScreensaverView } from '$lib/config';
 	import { uiLog } from '$lib/debug';
 	import { mirror } from '$lib/stores/mirror.svelte';
 	import Sidebar from '$lib/components/Sidebar.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import Screensaver from '$lib/components/Screensaver.svelte';
 	import TvIdleScreen from '$lib/components/TvIdleScreen.svelte';
-	import Vestaboard from '$lib/components/Vestaboard.svelte';
 	import PhoneMirrorPanel from '$lib/components/PhoneMirrorPanel.svelte';
 	import { dragScroll } from '$lib/actions/dragScroll';
-	import { isWithinWindow } from '$lib/time';
+	import { isWithinWindow, shouldShowTouchScreensaver } from '$lib/time';
 	import { isDarkNow } from '$lib/sun';
 	import { invalidateAll, goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -70,18 +70,71 @@
 	// --- Screensaver / sleep mode ---
 	let tick = $state(Date.now());
 	let lastActivity = $state(Date.now());
+	let lastPointerPosition: { x: number; y: number } | null = null;
+	function recordActivity() {
+		lastActivity = Date.now();
+		tick = Date.now();
+	}
+
+	function dismissScreensaver() {
+		screensaver.forceSleep = false;
+		recordActivity();
+		snoozedUntil = Date.now() + 10_000;
+	}
+
+	function consumeScreensaverInteraction(event: Event) {
+		event.preventDefault();
+		event.stopImmediatePropagation();
+		dismissScreensaver();
+	}
+
 	$effect(() => {
 		const iv = setInterval(() => (tick = Date.now()), 5000);
-		const act = () => {
-			lastActivity = Date.now();
-			tick = Date.now();
+		const pointerDown = (event: PointerEvent) => {
+			lastPointerPosition = { x: event.clientX, y: event.clientY };
+			if (touchScreensaverActive) {
+				consumeScreensaverInteraction(event);
+				return;
+			}
+			recordActivity();
 		};
-		window.addEventListener('pointerdown', act);
-		window.addEventListener('keydown', act);
+		const pointerMove = (event: PointerEvent) => {
+			const moved =
+				!lastPointerPosition ||
+				Math.hypot(event.clientX - lastPointerPosition.x, event.clientY - lastPointerPosition.y) >=
+					4;
+			lastPointerPosition = { x: event.clientX, y: event.clientY };
+			if (!moved) return;
+			if (touchScreensaverActive) {
+				consumeScreensaverInteraction(event);
+				return;
+			}
+			recordActivity();
+		};
+		const keyDown = (event: KeyboardEvent) => {
+			if (touchScreensaverActive) {
+				consumeScreensaverInteraction(event);
+				return;
+			}
+			recordActivity();
+		};
+		const wheel = (event: WheelEvent) => {
+			if (touchScreensaverActive) {
+				consumeScreensaverInteraction(event);
+				return;
+			}
+			recordActivity();
+		};
+		window.addEventListener('pointerdown', pointerDown, { capture: true, passive: false });
+		window.addEventListener('pointermove', pointerMove, { capture: true, passive: false });
+		window.addEventListener('keydown', keyDown, true);
+		window.addEventListener('wheel', wheel, { capture: true, passive: false });
 		return () => {
 			clearInterval(iv);
-			window.removeEventListener('pointerdown', act);
-			window.removeEventListener('keydown', act);
+			window.removeEventListener('pointerdown', pointerDown, true);
+			window.removeEventListener('pointermove', pointerMove, true);
+			window.removeEventListener('keydown', keyDown, true);
+			window.removeEventListener('wheel', wheel, true);
 		};
 	});
 	// --- Return to Calendar after being elsewhere, idle ---
@@ -122,10 +175,6 @@
 		family.config.sleep.enabled &&
 			isWithinWindow(new Date(tick), family.config.sleep.start, family.config.sleep.end)
 	);
-	const idleActive = $derived(
-		sv.enabled && sv.idleMinutes > 0 && tick - lastActivity > sv.idleMinutes * 60_000
-	);
-
 	// Daily self-heal reload (TV kiosk only): a browser tab left open for
 	// days can accumulate stuck reactive state with no general remedy short
 	// of a fresh page load — confirmed as the cause of a bug where the
@@ -163,37 +212,40 @@
 			(screensaver.forceSleep || sleepActive) &&
 			!mirror.controllerConnected
 	);
-	// Touch: the original idle-timeout-or-sleep-window dismissible screensaver, unchanged.
+	// Touch: idle timeout or scheduled sleep starts the configured views.
 	const touchScreensaverActive = $derived(
 		!isPhoneController &&
 			!family.isTv &&
-			tick >= snoozedUntil &&
-			(screensaver.forceSleep || (sv.enabled && (sleepActive || idleActive)))
+			shouldShowTouchScreensaver({
+				now: tick,
+				lastActivity,
+				snoozedUntil,
+				idleMinutes: sv.idleMinutes,
+				enabled: sv.enabled,
+				sleepActive,
+				forceSleep: screensaver.forceSleep
+			})
 	);
-
-	// --- Periodic Vestaboard flourish ---
-	// A brief ambient interruption (weather / upcoming events / kid streaks /
-	// jokes / headlines / birthdays) on top of the daytime calendar
-	// dashboard — every 5 min, for 10 sec — so there's always something
-	// fresh to glance at without anyone having to go looking for it. Never
-	// while the screensaver/idle screen is already showing (that one stays
-	// put once it's on) or while a phone is actively driving the display.
-	// The timer still runs underneath either way; it just won't render.
-	const FLOURISH_EVERY_MS = 5 * 60_000;
-	const FLOURISH_DURATION_MS = 10_000;
-	let showFlourish = $state(false);
+	const screensaverViews = $derived(
+		sv.views.length > 0 ? sv.views : ([sv.mode] satisfies ScreensaverView[])
+	);
+	let screensaverViewIndex = $state(0);
+	const activeScreensaverView = $derived(
+		screensaverViews[screensaverViewIndex % screensaverViews.length] ?? 'clock'
+	);
 	$effect(() => {
-		const id = setInterval(() => (showFlourish = true), FLOURISH_EVERY_MS);
+		if (!touchScreensaverActive) {
+			untrack(() => (screensaverViewIndex = 0));
+			return;
+		}
+		const views = screensaverViews;
+		untrack(() => (screensaverViewIndex = 0));
+		if (views.length < 2) return;
+		const id = setInterval(() => {
+			screensaverViewIndex = (screensaverViewIndex + 1) % views.length;
+		}, 30_000);
 		return () => clearInterval(id);
 	});
-	$effect(() => {
-		if (!showFlourish) return;
-		const id = setTimeout(() => (showFlourish = false), FLOURISH_DURATION_MS);
-		return () => clearTimeout(id);
-	});
-	const flourishActive = $derived(
-		showFlourish && !mirror.controllerConnected && !tvIdleActive && !touchScreensaverActive
-	);
 
 	// --- Auto light/dark theme (sunrise/sunset ±1h) ---
 	// Set on <html>, not the .app div — TvIdleScreen/Screensaver render as
@@ -229,26 +281,15 @@
 	</div>
 </div>
 
-<!-- Full QR on a TV (the only way in), a small icon on a touchscreen. Stays
-     mounted through the flourish too — Vestaboard's own z-index sits below
-     it deliberately, so the QR (or its badge) stays reachable throughout. -->
+<!-- Full QR on a TV (the only way in), a small icon on a touchscreen. -->
 {#if !tvIdleActive && !touchScreensaverActive}
 	<PhoneMirrorPanel />
 {/if}
 
-{#if flourishActive}
-	<Vestaboard ondismiss={() => (showFlourish = false)} />
-{:else if tvIdleActive}
+{#if tvIdleActive}
 	<TvIdleScreen />
 {:else if touchScreensaverActive}
-	<Screensaver
-		mode={sv.mode}
-		ondismiss={() => {
-			screensaver.forceSleep = false;
-			lastActivity = Date.now();
-			snoozedUntil = Date.now() + 10_000;
-		}}
-	/>
+	<Screensaver view={activeScreensaverView} ondismiss={dismissScreensaver} />
 {/if}
 
 <div class="dim-overlay" class:active={dimActive} aria-hidden="true"></div>

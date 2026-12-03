@@ -1,8 +1,9 @@
 <script lang="ts">
+	import { onMount, untrack } from 'svelte';
 	import type { FamilyEvent, ProfileColor } from '$lib/types';
 	import { family } from '$lib/stores/family.svelte';
 	import { profileColorVar } from '$lib/design/colors';
-	import { fractionalHour, timeSlots, weekColumns } from '$lib/time';
+	import { centeredScrollTop, fractionalHour, timeSlots, weekColumns } from '$lib/time';
 	import EventCard from './EventCard.svelte';
 	import { Minus, Plus } from 'lucide-svelte';
 
@@ -10,12 +11,14 @@
 		weekStart,
 		events,
 		days = 7,
-		onEventClick
+		onEventClick,
+		centerRequest = 0
 	}: {
 		weekStart: Date;
 		events: FamilyEvent[];
 		days?: number;
 		onEventClick?: (e: FamilyEvent) => void;
+		centerRequest?: number;
 	} = $props();
 
 	const columns = $derived(weekColumns(weekStart, days));
@@ -28,6 +31,8 @@
 	let fitHourHeight = $state(32);
 	let zoom = $state(2);
 	const hourHeight = $derived(fitHourHeight * zoom);
+	let previousCenterRequest = untrack(() => centerRequest);
+	let userScrolled = false;
 	const pointers = new Map<number, { x: number; y: number }>();
 	let pinchStartDistance = 0;
 	let pinchStartZoom = 1;
@@ -91,6 +96,36 @@
 
 	const todayColIndex = $derived(columns.findIndex((c) => c.isToday));
 	const showingToday = $derived(todayColIndex >= 0);
+
+	function centerCurrentTime(force = false) {
+		if (!timeScroll || !showingToday) return;
+		if (!force && userScrolled) return;
+		timeScroll.scrollTop = centeredScrollTop(
+			fractionalHour(now),
+			hourHeight,
+			timeScroll.clientHeight,
+			timeScroll.scrollHeight
+		);
+	}
+
+	onMount(() => {
+		let firstFrame = 0;
+		let secondFrame = 0;
+		firstFrame = requestAnimationFrame(() => {
+			secondFrame = requestAnimationFrame(() => centerCurrentTime());
+		});
+		return () => {
+			cancelAnimationFrame(firstFrame);
+			cancelAnimationFrame(secondFrame);
+		};
+	});
+
+	$effect(() => {
+		const request = centerRequest;
+		if (request === previousCenterRequest) return;
+		previousCenterRequest = request;
+		requestAnimationFrame(() => centerCurrentTime(true));
+	});
 
 	const nowLinePct = $derived(
 		showingToday && fractionalHour(now) >= startHour && fractionalHour(now) <= endHour
@@ -252,6 +287,7 @@
 		onpointermove={pointerMove}
 		onpointerup={pointerUp}
 		onpointercancel={pointerUp}
+		onscroll={() => (userScrolled = true)}
 		style:--body-height="{span * hourHeight}px"
 	>
 		<div class="row body">

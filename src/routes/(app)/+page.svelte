@@ -37,6 +37,7 @@
 	let ownedGoogleCalendarIds = $state<number[]>([]);
 	let googleCalendarError = $state('');
 	let suppressEventClick = false;
+	let centerTimeRequest = $state(0);
 	let gridWrap: HTMLDivElement;
 
 	$effect(() => {
@@ -169,6 +170,7 @@
 
 	function goToToday() {
 		viewDate = new Date(now);
+		centerTimeRequest += 1;
 	}
 
 	const activePointers = new Map<number, { x: number; y: number }>();
@@ -271,7 +273,13 @@
 		onpointerdown={onPointerDown}
 	>
 		{#if viewMode === 'week'}
-			<WeekGrid {weekStart} events={family.data.events} days={7} {onEventClick} />
+			<WeekGrid
+				{weekStart}
+				events={family.data.events}
+				days={7}
+				{onEventClick}
+				centerRequest={centerTimeRequest}
+			/>
 		{:else}
 			<MonthGrid
 				month={monthStart}

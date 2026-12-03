@@ -156,6 +156,41 @@ export function fractionalHour(d: Date): number {
 	return d.getHours() + d.getMinutes() / 60;
 }
 
+/** Scroll offset that places a given hour near the vertical center, clamped to the grid. */
+export function centeredScrollTop(
+	hour: number,
+	hourHeight: number,
+	viewportHeight: number,
+	scrollHeight: number
+): number {
+	const maxScroll = Math.max(0, scrollHeight - viewportHeight);
+	return Math.max(0, Math.min(hour * hourHeight - viewportHeight / 2, maxScroll));
+}
+
+export function shouldShowTouchScreensaver({
+	now,
+	lastActivity,
+	snoozedUntil,
+	idleMinutes,
+	enabled,
+	sleepActive,
+	forceSleep
+}: {
+	now: number;
+	lastActivity: number;
+	snoozedUntil: number;
+	idleMinutes: number;
+	enabled: boolean;
+	sleepActive: boolean;
+	forceSleep: boolean;
+}): boolean {
+	if (now < snoozedUntil) return false;
+	return (
+		forceSleep ||
+		(enabled && (sleepActive || (idleMinutes > 0 && now - lastActivity > idleMinutes * 60_000)))
+	);
+}
+
 /** Whether `now` falls in the [start,end) HH:MM window (handles overnight wrap). */
 export function isWithinWindow(now: Date, start: string, end: string): boolean {
 	const [sh, sm] = start.split(':').map(Number);

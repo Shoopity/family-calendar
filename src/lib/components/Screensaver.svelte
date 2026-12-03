@@ -1,8 +1,11 @@
 <script lang="ts">
 	import { family } from '$lib/stores/family.svelte';
 	import { formatClock } from '$lib/time';
+	import type { ScreensaverView } from '$lib/config';
+	import Vestaboard from './Vestaboard.svelte';
+	import CalendarScreensaver from './CalendarScreensaver.svelte';
 
-	let { mode, ondismiss }: { mode: 'clock' | 'photos'; ondismiss?: () => void } = $props();
+	let { view, ondismiss }: { view: ScreensaverView; ondismiss?: () => void } = $props();
 
 	// Live clock.
 	let now = $state(new Date());
@@ -50,19 +53,23 @@
 	});
 	let photoIndex = $state(0);
 	$effect(() => {
-		if (mode !== 'photos' || slides.length === 0) return;
+		if (view !== 'photos' || slides.length === 0) return;
 		const id = setInterval(() => {
 			photoIndex = (photoIndex + 1) % slides.length;
 		}, 8000);
 		return () => clearInterval(id);
 	});
-	const showPhotos = $derived(mode === 'photos' && slides.length > 0);
+	const showPhotos = $derived(view === 'photos' && slides.length > 0);
 	const current = $derived(slides[photoIndex % Math.max(1, slides.length)]);
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="saver" class:photos={showPhotos} onpointerdown={() => ondismiss?.()}>
-	{#if showPhotos && current}
+	{#if view === 'board'}
+		<Vestaboard />
+	{:else if view === 'calendar'}
+		<CalendarScreensaver />
+	{:else if showPhotos && current}
 		<img class="bg" src={current.src} alt="" aria-hidden="true" />
 		<div class="scrim"></div>
 		<div class="overlay">

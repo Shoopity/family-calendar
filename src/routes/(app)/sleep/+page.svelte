@@ -1,8 +1,29 @@
 <script lang="ts">
 	import { family } from '$lib/stores/family.svelte';
 	import { screensaver } from '$lib/stores/screensaver.svelte';
+	import type { ScreensaverView } from '$lib/config';
 	import { isWithinWindow } from '$lib/time';
 	import { Moon, Sun } from 'lucide-svelte';
+
+	const screensaverChoices: { id: ScreensaverView; label: string }[] = [
+		{ id: 'clock', label: 'Clock' },
+		{ id: 'photos', label: 'Photos' },
+		{ id: 'board', label: 'Board' },
+		{ id: 'calendar', label: 'Calendar' }
+	];
+	const selectedViews = $derived(
+		family.config.screensaver.views.length
+			? family.config.screensaver.views
+			: [family.config.screensaver.mode]
+	);
+
+	function toggleScreensaverView(view: ScreensaverView, checked: boolean) {
+		if (!checked && selectedViews.length === 1) return;
+		family.config.screensaver.views = checked
+			? [...selectedViews, view]
+			: selectedViews.filter((item) => item !== view);
+		persist();
+	}
 
 	// Persist config changes (debounced).
 	let saveTimer: ReturnType<typeof setTimeout>;
@@ -115,35 +136,26 @@
 					}}><span class="knob"></span></button
 				>
 			</div>
-			<div class="row" class:disabledrow={family.isTv}>
-				<span class="type-label">Style</span>
-				<div class="segmented">
-					<button
-						type="button"
-						class="seg"
-						class:on={family.config.screensaver.mode === 'clock'}
-						disabled={family.isTv}
-						onclick={() => {
-							family.config.screensaver.mode = 'clock';
-							persist();
-						}}>Clock</button
-					>
-					<button
-						type="button"
-						class="seg"
-						class:on={family.config.screensaver.mode === 'photos'}
-						disabled={family.isTv}
-						onclick={() => {
-							family.config.screensaver.mode = 'photos';
-							persist();
-						}}>Photos</button
-					>
+			<div class="views-row" class:disabledrow={family.isTv}>
+				<span class="type-label">Views to include</span>
+				<div class="view-options">
+					{#each screensaverChoices as view (view.id)}
+						<label class="view-option">
+							<input
+								type="checkbox"
+								checked={selectedViews.includes(view.id)}
+								disabled={family.isTv ||
+									(selectedViews.length === 1 && selectedViews[0] === view.id)}
+								onchange={(e) => toggleScreensaverView(view.id, e.currentTarget.checked)}
+							/>
+							<span>{view.label}</span>
+						</label>
+					{/each}
 				</div>
 			</div>
 			{#if family.isTv}
 				<p class="type-caption sub tvnote">
-					TV mode always shows a QR to control it from a phone, with the date and time — instead of
-					the styles above.
+					TV mode shows a QR to control it from a phone, with the date and time.
 				</p>
 			{/if}
 			<div class="row">
@@ -236,6 +248,32 @@
 	}
 	.row:last-child {
 		border-bottom: none;
+	}
+	.views-row {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+		padding: 12px 0;
+		border-bottom: 1px solid var(--color-border-hairline);
+	}
+	.view-options {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+		gap: var(--space-2);
+	}
+	.view-option {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		padding: 10px 12px;
+		border-radius: var(--radius-md);
+		background: var(--color-surface-elevated);
+		color: var(--color-text-primary);
+	}
+	.view-option input {
+		width: 18px;
+		height: 18px;
+		accent-color: var(--color-text-primary);
 	}
 	.switch {
 		width: 48px;

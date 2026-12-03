@@ -64,6 +64,7 @@ export interface SleepWindow {
 }
 
 export type ScreensaverMode = 'clock' | 'photos';
+export type ScreensaverView = 'clock' | 'photos' | 'board' | 'calendar';
 
 /** Split-flap "Vestaboard" board settings (its own full-screen mode). */
 export interface VestaboardPrefs {
@@ -81,6 +82,9 @@ export interface VestaboardPrefs {
 
 export interface ScreensaverPrefs {
 	enabled: boolean;
+	/** Views included in the idle screensaver rotation. */
+	views: ScreensaverView[];
+	/** Legacy single-view preference, used when loading older config files. */
 	mode: ScreensaverMode;
 	/** Minutes of inactivity before the screensaver appears (0 = only in sleep window). */
 	idleMinutes: number;
@@ -198,6 +202,7 @@ export const defaultConfig: AppConfig = {
 	},
 	screensaver: {
 		enabled: true,
+		views: ['clock'],
 		mode: 'clock',
 		idleMinutes: 10,
 		vestaboard: {

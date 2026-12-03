@@ -114,16 +114,28 @@ const VestaboardSchema = z
 	})
 	.prefault({});
 
-const ScreensaverSchema = z
-	.object({
-		enabled: z.boolean().default(true),
-		// Vestaboard is now its own full-screen mode (not a screensaver style);
-		// coerce any legacy stored value back to 'clock'.
-		mode: z.enum(['clock', 'photos']).catch('clock').default('clock'),
-		idleMinutes: z.number().int().min(0).max(240).default(10),
-		vestaboard: VestaboardSchema
-	})
-	.prefault({});
+const ScreensaverSchema = z.preprocess(
+	(value) => {
+		if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+		const prefs = value as Record<string, unknown>;
+		if (prefs.views !== undefined) return value;
+		return { ...prefs, views: [prefs.mode === 'photos' ? 'photos' : 'clock'] };
+	},
+	z
+		.object({
+			enabled: z.boolean().default(true),
+			// Retained to upgrade older configs that selected one screensaver style.
+			mode: z.enum(['clock', 'photos']).catch('clock').default('clock'),
+			views: z
+				.array(z.enum(['clock', 'photos', 'board', 'calendar']))
+				.min(1)
+				.max(4)
+				.default(['clock']),
+			idleMinutes: z.number().int().min(0).max(240).default(10),
+			vestaboard: VestaboardSchema
+		})
+		.prefault({})
+);
 
 const KioskPrefsSchema = z
 	.object({
