@@ -18,12 +18,10 @@
 		onEventClick?: (e: FamilyEvent) => void;
 	} = $props();
 
-	const configStartHour = $derived(family.config.view.dayStartHour);
-	const configEndHour = $derived(family.config.view.dayEndHour);
 	const columns = $derived(weekColumns(weekStart, days));
-	const startHour = $derived(configStartHour);
-	const endHour = $derived(configEndHour);
-	const span = $derived(endHour - startHour);
+	const startHour = 0;
+	const endHour = 24;
+	const span = endHour - startHour;
 	const slots = $derived(timeSlots(startHour, endHour, family.config.view.clock24h));
 
 	let timeScroll: HTMLDivElement;
@@ -37,7 +35,7 @@
 	$effect(() => {
 		if (!timeScroll || span <= 0) return;
 		const measure = () => {
-			fitHourHeight = Math.max(12, timeScroll.clientHeight / span);
+			fitHourHeight = Math.max(1, (timeScroll.clientHeight - 2) / span);
 		};
 		const observer = new ResizeObserver(measure);
 		observer.observe(timeScroll);
@@ -262,6 +260,8 @@
 					<span
 						class="hourlabel type-caption"
 						class:minor={!s.major}
+						class:first={s.hour === startHour}
+						class:last={s.hour === endHour}
 						style:top="{((s.hour - startHour) / span) * 100}%"
 					>
 						{s.label}
@@ -442,6 +442,12 @@
 		transform: translateY(-50%);
 		color: var(--color-text-tertiary);
 		font-variant-numeric: tabular-nums;
+	}
+	.hourlabel.first {
+		transform: none;
+	}
+	.hourlabel.last {
+		transform: translateY(-100%);
 	}
 	.hourlabel.minor {
 		font-size: 0.8em;

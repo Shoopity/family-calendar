@@ -185,8 +185,8 @@ export const defaultConfig: AppConfig = {
 		chores: true
 	},
 	view: {
-		dayStartHour: 6,
-		dayEndHour: 21,
+		dayStartHour: 0,
+		dayEndHour: 24,
 		weekStartsOn: 1,
 		clock24h: false,
 		orientation: 'auto'

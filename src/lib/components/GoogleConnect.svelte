@@ -8,6 +8,7 @@
 		configured: boolean;
 		connected: boolean;
 		account: string | null;
+		allConnections?: Array<{ profileId: number | null; accountEmail: string | null }>;
 	};
 	type GoogleCalendarOption = {
 		id: number;
@@ -17,9 +18,14 @@
 		selected: boolean;
 		writable: boolean;
 	};
+	type CalendarSelectionGroup = {
+		profileId: number | null;
+		accountEmail: string | null;
+		calendars: GoogleCalendarOption[];
+	};
 
 	let status = $state<Status | null>(null);
-	let calendarsToShow = $state<GoogleCalendarOption[]>([]);
+	let calendarSelectionGroups = $state<CalendarSelectionGroup[]>([]);
 	let connecting = $state(false);
 	let loadingCalendars = $state(false);
 	let savingSelections = $state(false);
@@ -35,22 +41,37 @@
 		try {
 			const res = await fetch('/api/google/status');
 			if (!res.ok) throw new Error('Could not load Google account status.');
-			status = await res.json();
-			if (status?.connected) {
-				loadingCalendars = true;
-				const calendarsRes = await fetch('/api/google/calendars');
-				if (!calendarsRes.ok) {
-					const result = await calendarsRes.json().catch(() => ({}));
-					throw new Error(result.message ?? 'Could not load the connected Google account.');
-				}
-				const result = await calendarsRes.json();
-				calendarsToShow = result.calendars ?? [];
-				status.account = result.accountEmail ?? status.account;
-			} else {
-				calendarsToShow = [];
+			const loadedStatus = (await res.json()) as Status;
+			status = loadedStatus;
+			const connections =
+				loadedStatus.allConnections ??
+				(loadedStatus.connected ? [{ profileId: null, accountEmail: loadedStatus.account }] : []);
+			loadingCalendars = connections.length > 0;
+			const groups = await Promise.all(
+				connections.map(async (connection) => {
+					const query = connection.profileId === null ? '' : `?profileId=${connection.profileId}`;
+					const calendarsRes = await fetch(`/api/google/calendars${query}`);
+					if (!calendarsRes.ok) {
+						const result = await calendarsRes.json().catch(() => ({}));
+						throw new Error(result.message ?? 'Could not load the connected Google account.');
+					}
+					const result = await calendarsRes.json();
+					return {
+						profileId: connection.profileId,
+						accountEmail: result.accountEmail ?? connection.accountEmail,
+						calendars: result.calendars ?? []
+					};
+				})
+			);
+			calendarSelectionGroups = groups;
+			if (loadedStatus.connected) {
+				loadedStatus.account =
+					groups.find((group) => group.profileId === null)?.accountEmail ?? loadedStatus.account;
+				status = loadedStatus;
 			}
 		} catch (e) {
 			message = e instanceof Error ? e.message : 'Could not load Google account status.';
+			calendarSelectionGroups = [];
 		} finally {
 			loadingCalendars = false;
 		}
@@ -96,8 +117,12 @@
 		}
 	}
 
-	function saveCalendarSelection(calendar: GoogleCalendarOption, previousSelection: boolean) {
-		const selectedCalendarIds = calendarsToShow
+	function saveCalendarSelection(
+		group: CalendarSelectionGroup,
+		calendar: GoogleCalendarOption,
+		previousSelection: boolean
+	) {
+		const selectedCalendarIds = group.calendars
 			.filter((calendar) => calendar.selected)
 			.map((calendar) => calendar.googleId);
 		pendingSelectionSaves++;
@@ -107,7 +132,7 @@
 			const res = await fetch('/api/google/calendars', {
 				method: 'PUT',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ selectedCalendarIds })
+				body: JSON.stringify({ selectedCalendarIds, profileId: group.profileId })
 			});
 			if (!res.ok) {
 				const result = await res.json().catch(() => ({}));
@@ -170,33 +195,6 @@
 				</button>
 			</div>
 		</div>
-		<div class="calendar-selection">
-			<h3 class="type-label">Calendars to show</h3>
-			{#if loadingCalendars}
-				<p class="type-caption sub">Loading calendars…</p>
-			{:else if calendarsToShow.length === 0}
-				<p class="type-caption sub">No calendars are available for this account.</p>
-			{:else}
-				<div class="calendar-list">
-					{#each calendarsToShow as calendar (calendar.googleId)}
-						<label class="calendar-option">
-							<input
-								type="checkbox"
-								checked={calendar.selected}
-								disabled={savingSelections}
-								onchange={(e) => {
-									const previousSelection = calendar.selected;
-									calendar.selected = e.currentTarget.checked;
-									saveCalendarSelection(calendar, previousSelection);
-								}}
-							/>
-							<span>{calendar.name}{calendar.primary ? ' (primary)' : ''}</span>
-						</label>
-					{/each}
-				</div>
-				{#if savingSelections}<p class="type-caption sub">Saving calendar choices…</p>{/if}
-			{/if}
-		</div>
 	{:else if status?.configured}
 		<div class="connect-prompt">
 			<p class="type-caption sub">
@@ -207,6 +205,43 @@
 				{connecting ? 'Opening Google…' : 'Connect a shared account'}
 			</button>
 		</div>
+	{/if}
+
+	{#if loadingCalendars}
+		<p class="type-caption sub">Loading connected Google calendars…</p>
+	{:else if calendarSelectionGroups.length > 0}
+		{#each calendarSelectionGroups as group (group.profileId ?? 'shared')}
+			<div class="calendar-selection">
+				<h3 class="type-label">
+					Calendars to show{#if calendarSelectionGroups.length > 1 || group.profileId !== null}
+						<span class="account-label">
+							— {group.accountEmail ?? `Profile ${group.profileId}`}</span
+						>
+					{/if}
+				</h3>
+				{#if group.calendars.length === 0}
+					<p class="type-caption sub">No calendars are available for this account.</p>
+				{:else}
+					<div class="calendar-list">
+						{#each group.calendars as calendar (calendar.googleId)}
+							<label class="calendar-option">
+								<input
+									type="checkbox"
+									checked={calendar.selected}
+									disabled={savingSelections}
+									onchange={(e) => {
+										const previousSelection = calendar.selected;
+										calendar.selected = e.currentTarget.checked;
+										saveCalendarSelection(group, calendar, previousSelection);
+									}}
+								/>
+								<span>{calendar.name}{calendar.primary ? ' (primary)' : ''}</span>
+							</label>
+						{/each}
+					</div>
+				{/if}
+			</div>
+		{/each}
 	{/if}
 
 	{#if message}<p class="type-caption msg">{message}</p>{/if}
@@ -267,6 +302,10 @@
 	}
 	.calendar-selection h3 {
 		color: var(--color-text-primary);
+	}
+	.account-label {
+		color: var(--color-text-secondary);
+		font-weight: var(--weight-regular);
 	}
 	.calendar-list {
 		display: flex;

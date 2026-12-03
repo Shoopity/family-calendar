@@ -83,8 +83,8 @@ const FeatureFlagsSchema = z
 
 const ViewPrefsSchema = z
 	.object({
-		dayStartHour: z.number().int().min(0).max(23).default(6),
-		dayEndHour: z.number().int().min(1).max(24).default(21),
+		dayStartHour: z.number().int().min(0).max(23).default(0),
+		dayEndHour: z.number().int().min(1).max(24).default(24),
 		weekStartsOn: z.union([z.literal(0), z.literal(1)]).default(1),
 		clock24h: z.boolean().default(false),
 		orientation: z.enum(['auto', 'landscape', 'portrait']).default('auto')

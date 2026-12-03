@@ -13,31 +13,35 @@ import { publishLive } from '$lib/server/live';
 import type { RequestHandler } from './$types';
 
 const SelectionBody = z.object({
-	selectedCalendarIds: z.array(z.string().min(1)).max(500)
+	selectedCalendarIds: z.array(z.string().min(1)).max(500),
+	profileId: z.number().int().positive().nullable().optional()
 });
 
-async function connectedCalendars() {
-	const accessToken = await validGoogleAccessToken();
+async function connectedCalendars(profileId?: number) {
+	const accessToken = await validGoogleAccessToken(profileId);
 	if (!accessToken) return null;
 	const calendars = await listCalendars(accessToken);
-	const token = getOAuthToken('google');
+	const token = getOAuthToken('google', profileId);
 	const primary = calendars.find((calendar) => calendar.primary);
 	const accountEmail = token?.accountEmail ?? primary?.id;
 	if (!accountEmail || !primary) {
 		throw error(502, 'Google did not return a primary calendar for this account.');
 	}
 	const selected = ensureGoogleCalendarSelections(accountEmail, calendars);
-	return { calendars, accountEmail, selected };
+	return { calendars, accountEmail, selected, profileId };
 }
 
 /** Return the connected account's calendar selection and writable destinations. */
-export const GET: RequestHandler = () =>
+export const GET: RequestHandler = ({ url }) =>
 	runGoogleAccountOperation(async () => {
-		const accessToken = await validGoogleAccessToken();
-		if (!accessToken) return json({ connected: false, calendars: [], primaryCalendarId: null });
+		const rawProfileId = url.searchParams.get('profileId');
+		const profileId = rawProfileId === null ? undefined : Number(rawProfileId);
+		if (profileId !== undefined && (!Number.isSafeInteger(profileId) || profileId < 1)) {
+			throw error(400, 'Invalid Google account profile.');
+		}
 
 		try {
-			const account = await connectedCalendars();
+			const account = await connectedCalendars(profileId);
 			if (!account) return json({ connected: false, calendars: [], primaryCalendarId: null });
 			const { calendars, accountEmail, selected } = account;
 			const allCalendars = calendars.map((calendar) => {
@@ -45,7 +49,8 @@ export const GET: RequestHandler = () =>
 					provider: 'google',
 					externalId: calendar.id,
 					name: calendar.summary,
-					colorHex: calendar.backgroundColor
+					colorHex: calendar.backgroundColor,
+					profileId
 				});
 				return {
 					id,
@@ -75,7 +80,8 @@ export const PUT: RequestHandler = ({ request }) =>
 		const parsed = SelectionBody.safeParse(await request.json().catch(() => null));
 		if (!parsed.success) throw error(400, 'Invalid Google calendar selection.');
 		try {
-			const account = await connectedCalendars();
+			const profileId = parsed.data.profileId ?? undefined;
+			const account = await connectedCalendars(profileId);
 			if (!account) throw error(401, 'Connect a Google account first.');
 			const currentIds = new Set(account.calendars.map((calendar) => calendar.id));
 			const selectedIds = new Set(parsed.data.selectedCalendarIds);
@@ -90,7 +96,7 @@ export const PUT: RequestHandler = ({ request }) =>
 				}))
 			);
 			clearUnselectedGoogleCalendarEvents(
-				undefined,
+				profileId,
 				account.calendars.filter((calendar) => !selectedIds.has(calendar.id)).map((c) => c.id)
 			);
 			publishLive();

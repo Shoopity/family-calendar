@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatEventDateTime, isWithinWindow } from './time';
+import { formatEventDateTime, isWithinWindow, timeSlots } from './time';
 import { choreStatsFor } from './server/familydata';
 import { normalizeIcsUrl } from './server/ical';
 
@@ -36,6 +36,16 @@ describe('formatEventDateTime', () => {
 			})
 		);
 		expect(result.time).toBe('All day');
+	});
+});
+
+describe('full-day timeline slots', () => {
+	it('includes midnight and the following midnight', () => {
+		const slots = timeSlots(0, 24);
+
+		expect(slots[0].hour).toBe(0);
+		expect(slots.at(-1)?.hour).toBe(24);
+		expect(slots).toHaveLength(49);
 	});
 });
 

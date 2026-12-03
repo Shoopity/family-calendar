@@ -28,14 +28,14 @@ vi.mock('$lib/server/live', () => ({ publishLive: mocks.publishLive }));
 
 import { GET, PUT } from './+server';
 
-const get = GET as () => Promise<Response>;
+const get = GET as (event: { url: URL }) => Promise<Response>;
 const put = PUT as (event: { request: Request }) => Promise<Response>;
 
-function request(selectedCalendarIds: string[]) {
+function request(selectedCalendarIds: string[], profileId?: number) {
 	return new Request('http://localhost/api/google/calendars', {
 		method: 'PUT',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ selectedCalendarIds })
+		body: JSON.stringify({ selectedCalendarIds, profileId })
 	});
 }
 
@@ -58,7 +58,7 @@ describe('/api/google/calendars selections', () => {
 	});
 
 	it('returns writable and read-only calendars with their Google IDs and selection state', async () => {
-		const response = await get();
+		const response = await get({ url: new URL('http://localhost/api/google/calendars') });
 		const result = await response.json();
 
 		expect(result.calendars).toEqual([
@@ -101,5 +101,24 @@ describe('/api/google/calendars selections', () => {
 			status: 400
 		});
 		expect(mocks.saveGoogleCalendarSelections).not.toHaveBeenCalled();
+	});
+
+	it('loads and saves selections for a profile-connected account independently', async () => {
+		const response = await get({
+			url: new URL('http://localhost/api/google/calendars?profileId=7')
+		});
+		expect(response.status).toBe(200);
+		expect(mocks.validGoogleAccessToken).toHaveBeenCalledWith(7);
+		expect(mocks.getOAuthToken).toHaveBeenCalledWith('google', 7);
+		expect(mocks.upsertCalendar).toHaveBeenCalledWith(expect.objectContaining({ profileId: 7 }));
+
+		await put({ request: request(['wife@example.com'], 7) });
+		expect(mocks.saveGoogleCalendarSelections).toHaveBeenCalledWith('wife@example.com', [
+			{ id: 'wife@example.com', selected: true },
+			{ id: 'shared@example.com', selected: false }
+		]);
+		expect(mocks.clearUnselectedGoogleCalendarEvents).toHaveBeenCalledWith(7, [
+			'shared@example.com'
+		]);
 	});
 });
