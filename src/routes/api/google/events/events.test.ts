@@ -50,7 +50,8 @@ describe('POST /api/google/events', () => {
 		mocks.getCalendarById.mockReturnValue({
 			id: 12,
 			provider: 'google',
-			externalId: 'wife@example.com'
+			externalId: 'wife@example.com',
+			profileId: 7
 		});
 		mocks.listCalendars.mockResolvedValue([
 			{ id: 'wife@example.com', summary: 'Wife', accessRole: 'owner' }
@@ -68,6 +69,7 @@ describe('POST /api/google/events', () => {
 			post({
 				request: request({
 					calendarId: 12,
+					profileId: 7,
 					title: 'Family dinner',
 					startTs: 100,
 					endTs: 200,
@@ -90,6 +92,7 @@ describe('POST /api/google/events', () => {
 			})
 		});
 		expect(created.status).toBe(200);
+		expect(mocks.validGoogleAccessToken).toHaveBeenCalledWith(7);
 		expect(mocks.insertEvent).toHaveBeenCalledWith(
 			'access-token',
 			'wife@example.com',

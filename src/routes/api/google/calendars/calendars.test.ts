@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
 	clearUnselectedGoogleCalendarEvents: vi.fn(),
 	ensureGoogleCalendarSelections: vi.fn(),
 	getOAuthToken: vi.fn(),
+	getAllGoogleTokens: vi.fn(),
 	saveGoogleCalendarSelections: vi.fn(),
 	upsertCalendar: vi.fn(),
 	runGoogleAccountOperation: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock('$lib/server/db/repo', () => ({
 	clearUnselectedGoogleCalendarEvents: mocks.clearUnselectedGoogleCalendarEvents,
 	ensureGoogleCalendarSelections: mocks.ensureGoogleCalendarSelections,
 	getOAuthToken: mocks.getOAuthToken,
+	getAllGoogleTokens: mocks.getAllGoogleTokens,
 	saveGoogleCalendarSelections: mocks.saveGoogleCalendarSelections,
 	upsertCalendar: mocks.upsertCalendar
 }));
@@ -44,6 +46,7 @@ describe('/api/google/calendars selections', () => {
 		vi.clearAllMocks();
 		mocks.validGoogleAccessToken.mockResolvedValue('access-token');
 		mocks.getOAuthToken.mockReturnValue({ accountEmail: 'wife@example.com' });
+		mocks.getAllGoogleTokens.mockReturnValue([]);
 		mocks.listCalendars.mockResolvedValue([
 			{ id: 'wife@example.com', summary: 'Wife calendar', primary: true, accessRole: 'owner' },
 			{ id: 'shared@example.com', summary: 'Shared calendar', accessRole: 'reader' }
@@ -68,7 +71,9 @@ describe('/api/google/calendars selections', () => {
 				name: 'Wife calendar',
 				primary: true,
 				selected: true,
-				writable: true
+				writable: true,
+				profileId: null,
+				accountEmail: 'wife@example.com'
 			},
 			{
 				id: 13,
@@ -76,7 +81,9 @@ describe('/api/google/calendars selections', () => {
 				name: 'Shared calendar',
 				primary: false,
 				selected: false,
-				writable: false
+				writable: false,
+				profileId: null,
+				accountEmail: 'wife@example.com'
 			}
 		]);
 		expect(result.primaryCalendarId).toBe(12);
@@ -120,5 +127,25 @@ describe('/api/google/calendars selections', () => {
 		expect(mocks.clearUnselectedGoogleCalendarEvents).toHaveBeenCalledWith(7, [
 			'shared@example.com'
 		]);
+	});
+
+	it('returns writable destinations from profile-connected accounts for event creation', async () => {
+		mocks.getAllGoogleTokens.mockReturnValue([{ profileId: 7, accountEmail: 'wife@example.com' }]);
+
+		const response = await get({
+			url: new URL('http://localhost/api/google/calendars?allAccounts=1')
+		});
+		const result = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(mocks.validGoogleAccessToken).toHaveBeenCalledWith(7);
+		expect(result.connected).toBe(true);
+		expect(result.calendars[0]).toMatchObject({
+			id: 12,
+			name: 'Wife calendar',
+			writable: true,
+			profileId: 7,
+			accountEmail: 'wife@example.com'
+		});
 	});
 });

@@ -41,7 +41,7 @@
 
 	$effect(() => {
 		let active = true;
-		fetch('/api/google/calendars')
+		fetch('/api/google/calendars?allAccounts=1')
 			.then(async (res) => {
 				const result = await res.json();
 				if (!res.ok) throw new Error(result.message ?? 'Could not load Google calendars.');

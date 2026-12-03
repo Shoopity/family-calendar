@@ -24,6 +24,12 @@
 		name: string;
 		primary: boolean;
 		writable: boolean;
+		profileId: number | null;
+		accountEmail: string;
+	}
+
+	function googleCalendarValue(calendar: GoogleCalendarOption) {
+		return `google:${calendar.id}:${calendar.profileId ?? 'shared'}`;
 	}
 
 	function toDate(ts: number) {
@@ -56,6 +62,9 @@
 			: `local:${ex?.calendarId ?? 1}`
 	);
 	let googleCalendars = $state<GoogleCalendarOption[]>([]);
+	let googleDestinationStatus = $state<'loading' | 'available' | 'not-connected' | 'no-writable'>(
+		'loading'
+	);
 	let loadingCalendars = $state(true);
 	let destinationTouched = false;
 	let saving = $state(false);
@@ -63,14 +72,35 @@
 
 	onMount(async () => {
 		try {
-			const res = await fetch('/api/google/calendars');
+			const res = await fetch('/api/google/calendars?allAccounts=1');
 			const result = await res.json();
 			if (!res.ok) throw new Error(result.message ?? 'Could not load Google calendars.');
 			googleCalendars = (result.calendars ?? []).filter(
 				(calendar: GoogleCalendarOption) => calendar.writable
 			);
-			if (!ex && !googleEx && !destinationTouched && result.primaryCalendarId) {
-				selectedCalendar = `google:${result.primaryCalendarId}`;
+			googleDestinationStatus = !result.connected
+				? 'not-connected'
+				: googleCalendars.length > 0
+					? 'available'
+					: 'no-writable';
+			if (googleEx?.sourceCalendarId) {
+				const matchingCalendars = googleCalendars.filter(
+					(calendar) => calendar.id === googleEx.sourceCalendarId
+				);
+				const preferredCalendar =
+					matchingCalendars.find(
+						(calendar) =>
+							calendar.profileId !== null && googleEx.profileIds.includes(calendar.profileId)
+					) ??
+					matchingCalendars.find((calendar) => calendar.profileId === null) ??
+					matchingCalendars[0];
+				if (preferredCalendar) selectedCalendar = googleCalendarValue(preferredCalendar);
+			} else if (!ex && !destinationTouched) {
+				const primaryCalendars = googleCalendars.filter((calendar) => calendar.primary);
+				const defaultCalendar =
+					primaryCalendars.find((calendar) => calendar.profileId === null) ??
+					(primaryCalendars.length === 1 ? primaryCalendars[0] : undefined);
+				if (defaultCalendar) selectedCalendar = googleCalendarValue(defaultCalendar);
 			}
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Could not load Google calendars.';
@@ -80,7 +110,7 @@
 	});
 
 	const selectedGoogleCalendar = $derived(
-		googleCalendars.find((calendar) => selectedCalendar === `google:${calendar.id}`)
+		googleCalendars.find((calendar) => selectedCalendar === googleCalendarValue(calendar))
 	);
 	const selectedLocalCalendar = $derived(
 		family.localCalendars.find((calendar) => selectedCalendar === `local:${calendar.id}`)
@@ -121,11 +151,15 @@
 		saving = true;
 		try {
 			if (selectedCalendar.startsWith('google:')) {
+				if (!selectedGoogleCalendar) {
+					throw new Error('Choose a connected Google calendar that you own.');
+				}
 				const response = await fetch('/api/google/events', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
 					body: JSON.stringify({
-						calendarId: Number(selectedCalendar.slice('google:'.length)),
+						calendarId: selectedGoogleCalendar.id,
+						profileId: selectedGoogleCalendar.profileId,
 						eventId: googleEx?.sourceEventId,
 						title: title.trim(),
 						startTs,
@@ -199,19 +233,22 @@
 		<select
 			class="in"
 			value={selectedCalendar}
-			disabled={!!googleEx}
+			disabled={!!googleEx &&
+				googleCalendars.filter((calendar) => calendar.id === googleEx.sourceCalendarId).length < 2}
 			onchange={(e) => selectCalendar(e.currentTarget.value)}
 		>
 			{#if !googleEx && !ex}
-				{#each googleCalendars as c (c.id)}
-					<option value={`google:${c.id}`}
-						>Google Calendar — {c.name}{c.primary ? ' (primary)' : ''}</option
+				{#each googleCalendars as c (`${c.id}:${c.profileId ?? 'shared'}`)}
+					<option value={googleCalendarValue(c)}
+						>Google Calendar — {c.name}{c.primary ? ' (primary)' : ''} · {c.accountEmail}</option
 					>
 				{/each}
 			{/if}
 			{#if googleEx}
-				{#each googleCalendars.filter((c) => c.id === googleEx.sourceCalendarId) as c (c.id)}
-					<option value={`google:${c.id}`}>Google Calendar — {c.name}</option>
+				{#each googleCalendars.filter((c) => c.id === googleEx.sourceCalendarId) as c (`${c.id}:${c.profileId ?? 'shared'}`)}
+					<option value={googleCalendarValue(c)}
+						>Google Calendar — {c.name} · {c.accountEmail}</option
+					>
 				{/each}
 			{:else}
 				{#each family.localCalendars as c (c.id)}
@@ -222,9 +259,21 @@
 			{/if}
 		</select>
 		{#if selectedGoogleCalendar}
-			<p class="type-caption sub">Will save to Google Calendar: {selectedGoogleCalendar.name}</p>
+			<p class="type-caption sub">
+				Will save to Google Calendar: {selectedGoogleCalendar.name} · {selectedGoogleCalendar.accountEmail}
+			</p>
 		{:else if selectedLocalCalendar}
 			<p class="type-caption sub">Will save to local calendar: {selectedLocalCalendar.name}</p>
+		{/if}
+		{#if !ex && !googleEx && googleDestinationStatus === 'not-connected'}
+			<p class="type-caption sub">
+				Google Calendar isn’t connected. Connect an account in Settings to save events there.
+			</p>
+		{:else if !ex && !googleEx && googleDestinationStatus === 'no-writable'}
+			<p class="type-caption sub">
+				No writable Google calendars found. Shared calendars are view-only; a connected account must
+				own a calendar.
+			</p>
 		{/if}
 	</label>
 

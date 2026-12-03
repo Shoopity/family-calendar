@@ -13,6 +13,7 @@ import type { RequestHandler } from './$types';
 
 const Body = z.object({
 	calendarId: z.number().int().positive().optional(),
+	profileId: z.number().int().positive().nullable().optional(),
 	eventId: z.number().int().positive().optional(),
 	title: z.string().trim().min(1).max(120),
 	startTs: z.number().int(),
@@ -22,7 +23,7 @@ const Body = z.object({
 	profileIds: z.array(z.number().int().positive()).max(50).optional()
 });
 
-/** Create or update an event only on a calendar this Google account owns. */
+/** Create or update an event only on a calendar owned by the selected Google account. */
 export const POST: RequestHandler = async ({ request }) => {
 	let eventProfileRef: { calendarId: number; externalId: string } | null = null;
 	await runGoogleAccountOperation(async () => {
@@ -31,12 +32,9 @@ export const POST: RequestHandler = async ({ request }) => {
 		const input = parsed.data;
 		if (input.endTs <= input.startTs) throw error(400, 'The event end must be after its start.');
 
-		const accessToken = await validGoogleAccessToken();
-		if (!accessToken)
-			throw error(401, 'Connect a Google account before saving to Google Calendar.');
-
 		let externalEventId: string | undefined;
 		let externalCalendarId: string;
+		let calendarProfileId: number | undefined;
 
 		if (input.eventId !== undefined) {
 			const ref = getEventCalendarExternalId(input.eventId);
@@ -47,6 +45,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			}
 			externalCalendarId = calendar.externalId;
 			externalEventId = ref.externalId;
+			calendarProfileId = calendar.profileId ?? undefined;
 			eventProfileRef = ref;
 		} else {
 			if (input.calendarId === undefined) throw error(400, 'Choose a Google Calendar.');
@@ -55,7 +54,20 @@ export const POST: RequestHandler = async ({ request }) => {
 				throw error(403, 'Choose a Google Calendar you own.');
 			}
 			externalCalendarId = calendar.externalId;
+			calendarProfileId = calendar.profileId ?? undefined;
 			eventProfileRef = { calendarId: calendar.id, externalId: '' };
+		}
+
+		const profileId =
+			input.profileId === undefined ? calendarProfileId : (input.profileId ?? undefined);
+		const accessToken = await validGoogleAccessToken(profileId);
+		if (!accessToken) {
+			throw error(
+				401,
+				profileId === undefined
+					? 'Connect a shared Google account before saving to Google Calendar.'
+					: 'Connect this family member’s Google account before saving to Google Calendar.'
+			);
 		}
 
 		let ownedCalendars;

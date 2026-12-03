@@ -4,6 +4,7 @@ import { listCalendars } from '$lib/server/google';
 import {
 	clearUnselectedGoogleCalendarEvents,
 	ensureGoogleCalendarSelections,
+	getAllGoogleTokens,
 	getOAuthToken,
 	saveGoogleCalendarSelections,
 	upsertCalendar
@@ -31,9 +32,41 @@ async function connectedCalendars(profileId?: number) {
 	return { calendars, accountEmail, selected, profileId };
 }
 
+function formatCalendars(account: NonNullable<Awaited<ReturnType<typeof connectedCalendars>>>) {
+	return account.calendars.map((calendar) => ({
+		id: upsertCalendar({
+			provider: 'google',
+			externalId: calendar.id,
+			name: calendar.summary,
+			colorHex: calendar.backgroundColor,
+			profileId: account.profileId
+		}),
+		googleId: calendar.id,
+		name: calendar.summary,
+		primary: !!calendar.primary,
+		selected: account.selected.get(calendar.id) ?? false,
+		writable: calendar.accessRole === 'owner',
+		profileId: account.profileId ?? null,
+		accountEmail: account.accountEmail
+	}));
+}
+
 /** Return the connected account's calendar selection and writable destinations. */
 export const GET: RequestHandler = ({ url }) =>
 	runGoogleAccountOperation(async () => {
+		if (url.searchParams.get('allAccounts') === '1') {
+			try {
+				const calendars = [];
+				for (const token of getAllGoogleTokens()) {
+					const account = await connectedCalendars(token.profileId);
+					if (account) calendars.push(...formatCalendars(account));
+				}
+				return json({ connected: calendars.length > 0, calendars });
+			} catch (e) {
+				throw error(502, e instanceof Error ? e.message : 'Could not load Google calendars.');
+			}
+		}
+
 		const rawProfileId = url.searchParams.get('profileId');
 		const profileId = rawProfileId === null ? undefined : Number(rawProfileId);
 		if (profileId !== undefined && (!Number.isSafeInteger(profileId) || profileId < 1)) {
@@ -43,24 +76,8 @@ export const GET: RequestHandler = ({ url }) =>
 		try {
 			const account = await connectedCalendars(profileId);
 			if (!account) return json({ connected: false, calendars: [], primaryCalendarId: null });
-			const { calendars, accountEmail, selected } = account;
-			const allCalendars = calendars.map((calendar) => {
-				const id = upsertCalendar({
-					provider: 'google',
-					externalId: calendar.id,
-					name: calendar.summary,
-					colorHex: calendar.backgroundColor,
-					profileId
-				});
-				return {
-					id,
-					googleId: calendar.id,
-					name: calendar.summary,
-					primary: !!calendar.primary,
-					selected: selected.get(calendar.id) ?? false,
-					writable: calendar.accessRole === 'owner'
-				};
-			});
+			const { accountEmail } = account;
+			const allCalendars = formatCalendars(account);
 			const primaryCalendarId =
 				allCalendars.find((calendar) => calendar.primary && calendar.writable)?.id ?? null;
 			return json({
