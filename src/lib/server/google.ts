@@ -295,22 +295,27 @@ export async function listEvents(
 	url.searchParams.set('timeMax', timeMax.toISOString());
 	url.searchParams.set('singleEvents', 'true');
 	url.searchParams.set('orderBy', 'startTime');
-	url.searchParams.set('maxResults', '250');
+	url.searchParams.set('maxResults', '2500');
+	const items: Array<Record<string, unknown>> = [];
+	let pageToken: string | undefined;
+	do {
+		const pageUrl = new URL(url);
+		if (pageToken) pageUrl.searchParams.set('pageToken', pageToken);
+		const res = await fetch(pageUrl, { headers: { authorization: `Bearer ${accessToken}` } });
+		if (!res.ok) throw await googleError(res, 'events.list');
+		const page = await res.json();
+		items.push(...(page.items ?? []));
+		pageToken = page.nextPageToken;
+	} while (pageToken);
 
-	const res = await fetch(url, { headers: { authorization: `Bearer ${accessToken}` } });
-	if (!res.ok) throw await googleError(res, 'events.list');
-	const j = await res.json();
-
-	return (j.items ?? [])
-		.filter((e: Record<string, unknown>) => e.status !== 'cancelled')
-		.map((e: Record<string, { date?: string; dateTime?: string }> & Record<string, unknown>) => {
-			const allDay = !!(e.start as { date?: string }).date;
-			const startStr =
-				(e.start as { date?: string; dateTime?: string }).date ??
-				(e.start as { dateTime?: string }).dateTime!;
-			const endStr =
-				(e.end as { date?: string; dateTime?: string }).date ??
-				(e.end as { dateTime?: string }).dateTime!;
+	return items
+		.filter((e) => e.status !== 'cancelled')
+		.map((e: Record<string, unknown>) => {
+			const start = e.start as { date?: string; dateTime?: string };
+			const end = e.end as { date?: string; dateTime?: string };
+			const allDay = !!start.date;
+			const startStr = start.date ?? start.dateTime!;
+			const endStr = end.date ?? end.dateTime!;
 			// Google's all-day `end.date`, like ICS's DTEND, is exclusive (the
 			// day after the event's own last day) — subtract a second so it
 			// matches the inclusive convention everything downstream expects

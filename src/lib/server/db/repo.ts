@@ -341,6 +341,38 @@ export function upsertEvent(e: SyncedEvent): void {
 		});
 }
 
+/** Remove cached Google events in a successfully fetched window that no longer exist remotely. */
+export function reconcileGoogleCalendarEvents(
+	calendarId: number,
+	timeMin: number,
+	timeMax: number,
+	currentExternalIds: string[]
+): number {
+	const db = getDb();
+	const current = new Set(currentExternalIds);
+	const reconcile = db.transaction(() => {
+		const cached = db
+			.prepare(
+				`SELECT external_id FROM events
+					 WHERE calendar_id = ? AND start_ts < ? AND end_ts > ?`
+			)
+			.all(calendarId, timeMax, timeMin) as Array<{ external_id: string }>;
+		const staleIds = cached
+			.map((event) => event.external_id)
+			.filter((externalId) => !current.has(externalId));
+		const removeOverride = db.prepare(
+			'DELETE FROM event_overrides WHERE calendar_id = ? AND external_id = ?'
+		);
+		const removeEvent = db.prepare('DELETE FROM events WHERE calendar_id = ? AND external_id = ?');
+		for (const externalId of staleIds) {
+			removeOverride.run(calendarId, externalId);
+			removeEvent.run(calendarId, externalId);
+		}
+		return staleIds.length;
+	});
+	return reconcile();
+}
+
 /** (calendar_id, external_id) for a synced event's current numeric row id —
  *  event_overrides is keyed by the former (stable across syncs), but the
  *  phone only ever has the latter (it's what's in the merged event list),

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 	ensureGoogleCalendarSelections: vi.fn(),
 	getCalendars: vi.fn(),
 	getOAuthToken: vi.fn(),
+	reconcileGoogleCalendarEvents: vi.fn(),
 	replaceGoogleAccount: vi.fn(),
 	saveOAuthToken: vi.fn(),
 	setCalendarSynced: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('./db/repo', () => ({
 	ensureGoogleCalendarSelections: mocks.ensureGoogleCalendarSelections,
 	getCalendars: mocks.getCalendars,
 	getOAuthToken: mocks.getOAuthToken,
+	reconcileGoogleCalendarEvents: mocks.reconcileGoogleCalendarEvents,
 	replaceGoogleAccount: mocks.replaceGoogleAccount,
 	saveOAuthToken: mocks.saveOAuthToken,
 	setCalendarSynced: mocks.setCalendarSynced,
@@ -88,5 +90,27 @@ describe('Google calendar selection sync', () => {
 		expect(mocks.clearUnselectedGoogleCalendarEvents).toHaveBeenCalledWith(undefined, [
 			'shared@example.com'
 		]);
+	});
+
+	it('reconciles a selected calendar against its complete fetched event set', async () => {
+		mocks.listEvents.mockResolvedValue([
+			{
+				externalId: 'active-event',
+				startTs: 100,
+				endTs: 200,
+				allDay: false,
+				title: 'Active',
+				attendees: []
+			}
+		]);
+
+		await syncGoogle();
+
+		expect(mocks.reconcileGoogleCalendarEvents).toHaveBeenCalledWith(
+			1,
+			expect.any(Number),
+			expect.any(Number),
+			['active-event']
+		);
 	});
 });

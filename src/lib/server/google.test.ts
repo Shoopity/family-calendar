@@ -147,4 +147,51 @@ describe('Google OAuth and Calendar requests', () => {
 		expect(event.startTs).toBe(Math.floor(new Date(2026, 0, 2).getTime() / 1000));
 		expect(event.endTs).toBe(Math.floor(new Date(2026, 0, 3).getTime() / 1000) - 1);
 	});
+
+	it('fetches every event page before returning a calendar snapshot', async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				Response.json({
+					items: [
+						{
+							id: 'kept-event',
+							summary: 'Keep',
+							start: { dateTime: '2026-01-02T10:00:00Z' },
+							end: { dateTime: '2026-01-02T11:00:00Z' }
+						}
+					],
+					nextPageToken: 'next-page'
+				})
+			)
+			.mockResolvedValueOnce(
+				Response.json({
+					items: [
+						{
+							id: 'cancelled-event',
+							status: 'cancelled',
+							summary: 'Deleted',
+							start: { dateTime: '2026-01-03T10:00:00Z' },
+							end: { dateTime: '2026-01-03T11:00:00Z' }
+						},
+						{
+							id: 'second-page-event',
+							summary: 'Second page',
+							start: { dateTime: '2026-01-04T10:00:00Z' },
+							end: { dateTime: '2026-01-04T11:00:00Z' }
+						}
+					]
+				})
+			);
+		vi.stubGlobal('fetch', fetchMock);
+
+		const events = await listEvents('token', 'primary', new Date(), new Date());
+
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.has('pageToken')).toBe(false);
+		expect(new URL(String(fetchMock.mock.calls[1][0])).searchParams.get('pageToken')).toBe(
+			'next-page'
+		);
+		expect(events.map((event) => event.externalId)).toEqual(['kept-event', 'second-page-event']);
+	});
 });

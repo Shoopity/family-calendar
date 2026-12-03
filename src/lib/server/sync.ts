@@ -15,6 +15,7 @@ import {
 	ensureGoogleCalendarSelections,
 	getCalendars,
 	getOAuthToken,
+	reconcileGoogleCalendarEvents,
 	replaceGoogleAccount as replaceGoogleAccountRepo,
 	saveOAuthToken,
 	setCalendarSynced,
@@ -131,6 +132,12 @@ async function syncGoogleForProfile(
 			});
 			count += 1;
 		}
+		reconcileGoogleCalendarEvents(
+			calId,
+			Math.floor(timeMin.getTime() / 1000),
+			Math.floor(timeMax.getTime() / 1000),
+			events.map((event) => event.externalId)
+		);
 	}
 	return count;
 }
