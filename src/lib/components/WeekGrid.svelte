@@ -26,7 +26,7 @@
 
 	let timeScroll: HTMLDivElement;
 	let fitHourHeight = $state(32);
-	let zoom = $state(1);
+	let zoom = $state(2);
 	const hourHeight = $derived(fitHourHeight * zoom);
 	const pointers = new Map<number, { x: number; y: number }>();
 	let pinchStartDistance = 0;

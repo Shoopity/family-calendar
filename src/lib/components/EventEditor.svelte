@@ -82,6 +82,9 @@
 	const selectedGoogleCalendar = $derived(
 		googleCalendars.find((calendar) => selectedCalendar === `google:${calendar.id}`)
 	);
+	const selectedLocalCalendar = $derived(
+		family.localCalendars.find((calendar) => selectedCalendar === `local:${calendar.id}`)
+	);
 
 	function selectCalendar(value: string) {
 		destinationTouched = true;
@@ -128,7 +131,8 @@
 						startTs,
 						endTs,
 						allDay,
-						location: location.trim() || undefined
+						location: location.trim() || undefined,
+						profileIds
 					})
 				});
 				const result = await response.json().catch(() => ({}));
@@ -190,26 +194,6 @@
 		/>
 	</label>
 
-	{#if !googleEx && !selectedGoogleCalendar}
-		<div class="field">
-			<span class="type-label lbl">People</span>
-			<div class="chips">
-				{#each family.profiles as p (p.id)}
-					<button
-						type="button"
-						class="chip"
-						class:on={profileIds.includes(p.id)}
-						style:background={profileIds.includes(p.id) ? profileTint(p.color, 45) : ''}
-						style:box-shadow={profileIds.includes(p.id)
-							? `inset 0 0 0 2px ${profileColorVar(p.color)}`
-							: ''}
-						onclick={() => toggleProfile(p.id)}>{p.avatarEmoji} {p.name}</button
-					>
-				{/each}
-			</div>
-		</div>
-	{/if}
-
 	<label class="field">
 		<span class="type-label lbl">Calendar</span>
 		<select
@@ -218,7 +202,7 @@
 			disabled={!!googleEx}
 			onchange={(e) => selectCalendar(e.currentTarget.value)}
 		>
-			{#if !ex && !googleEx}
+			{#if !googleEx && !ex}
 				{#each googleCalendars as c (c.id)}
 					<option value={`google:${c.id}`}
 						>Google Calendar — {c.name}{c.primary ? ' (primary)' : ''}</option
@@ -239,8 +223,30 @@
 		</select>
 		{#if selectedGoogleCalendar}
 			<p class="type-caption sub">Will save to Google Calendar: {selectedGoogleCalendar.name}</p>
+		{:else if selectedLocalCalendar}
+			<p class="type-caption sub">Will save to local calendar: {selectedLocalCalendar.name}</p>
 		{/if}
 	</label>
+
+	{#if !googleEx}
+		<div class="field">
+			<span class="type-label lbl">For family members</span>
+			<div class="chips">
+				{#each family.profiles as p (p.id)}
+					<button
+						type="button"
+						class="chip"
+						class:on={profileIds.includes(p.id)}
+						style:background={profileIds.includes(p.id) ? profileTint(p.color, 45) : ''}
+						style:box-shadow={profileIds.includes(p.id)
+							? `inset 0 0 0 2px ${profileColorVar(p.color)}`
+							: ''}
+						onclick={() => toggleProfile(p.id)}>{p.avatarEmoji} {p.name}</button
+					>
+				{/each}
+			</div>
+		</div>
+	{/if}
 
 	<div class="row">
 		<label class="field grow">

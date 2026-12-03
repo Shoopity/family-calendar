@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
 	getCalendarById: vi.fn(),
 	getEventCalendarExternalId: vi.fn(),
+	setEventProfileSelection: vi.fn(),
 	insertEvent: vi.fn(),
 	listCalendars: vi.fn(),
 	updateEvent: vi.fn(),
@@ -14,7 +15,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('$lib/server/db/repo', () => ({
 	getCalendarById: mocks.getCalendarById,
-	getEventCalendarExternalId: mocks.getEventCalendarExternalId
+	getEventCalendarExternalId: mocks.getEventCalendarExternalId,
+	setEventProfileSelection: mocks.setEventProfileSelection
 }));
 vi.mock('$lib/server/google', () => ({
 	insertEvent: mocks.insertEvent,
@@ -83,7 +85,8 @@ describe('POST /api/google/events', () => {
 				title: 'Family dinner',
 				startTs: 100,
 				endTs: 200,
-				allDay: false
+				allDay: false,
+				profileIds: [2]
 			})
 		});
 		expect(created.status).toBe(200);
@@ -92,6 +95,7 @@ describe('POST /api/google/events', () => {
 			'wife@example.com',
 			expect.objectContaining({ title: 'Family dinner' })
 		);
+		expect(mocks.setEventProfileSelection).toHaveBeenCalledWith(12, 'created-event', [2]);
 		mocks.getEventCalendarExternalId.mockReturnValue({
 			calendarId: 12,
 			externalId: 'existing-event'

@@ -341,6 +341,22 @@ export function upsertEvent(e: SyncedEvent): void {
 		});
 }
 
+/** Store the event's family-profile tags locally without pinning its Google fields. */
+export function setEventProfileSelection(
+	calendarId: number,
+	externalId: string,
+	profileIds: number[]
+): void {
+	getDb()
+		.prepare(
+			`INSERT INTO event_profile_selections (calendar_id, external_id, profile_ids_json, updated_at)
+				 VALUES (?, ?, ?, ?)
+				 ON CONFLICT(calendar_id, external_id) DO UPDATE SET
+					profile_ids_json=excluded.profile_ids_json, updated_at=excluded.updated_at`
+		)
+		.run(calendarId, externalId, JSON.stringify(profileIds), Math.floor(Date.now() / 1000));
+}
+
 /** Remove cached Google events in a successfully fetched window that no longer exist remotely. */
 export function reconcileGoogleCalendarEvents(
 	calendarId: number,
@@ -363,9 +379,13 @@ export function reconcileGoogleCalendarEvents(
 		const removeOverride = db.prepare(
 			'DELETE FROM event_overrides WHERE calendar_id = ? AND external_id = ?'
 		);
+		const removeProfileSelection = db.prepare(
+			'DELETE FROM event_profile_selections WHERE calendar_id = ? AND external_id = ?'
+		);
 		const removeEvent = db.prepare('DELETE FROM events WHERE calendar_id = ? AND external_id = ?');
 		for (const externalId of staleIds) {
 			removeOverride.run(calendarId, externalId);
+			removeProfileSelection.run(calendarId, externalId);
 			removeEvent.run(calendarId, externalId);
 		}
 		return staleIds.length;
@@ -455,11 +475,13 @@ const EVENT_SELECT = `
 	COALESCE(o.location, e.location) AS location,
 	COALESCE(o.profile_ids_json, '[]') AS override_profile_ids_json,
 	e.profile_ids_json AS auto_profile_ids_json,
+	ep.profile_ids_json AS manual_profile_ids_json,
 	c.profile_id AS calendar_profile_id,
 	(o.calendar_id IS NOT NULL) AS overridden
 	FROM events e
 	JOIN calendars c ON c.id = e.calendar_id
 	LEFT JOIN event_overrides o ON o.calendar_id = e.calendar_id AND o.external_id = e.external_id
+	LEFT JOIN event_profile_selections ep ON ep.calendar_id = e.calendar_id AND ep.external_id = e.external_id
 `;
 
 /** Who an event is for, layering three sources — a phone-side manual
@@ -477,8 +499,10 @@ const EVENT_SELECT = `
 function resolveProfileIds(
 	overrideJson: string,
 	autoJson: string,
+	manualJson: string | null,
 	calendarProfileId: number | null
 ): number[] {
+	if (manualJson !== null) return tryParseIdArray(manualJson) ?? [];
 	// A phone edit's own empty profileIds means "nothing pinned, defer" (see
 	// EventOverrideInput) — a real override always has at least one id, so
 	// only a *non-empty* parsed array counts as one actually being present.
@@ -524,6 +548,7 @@ export function getEventsInRange(from: number, to: number): EventRow[] {
 		description_encrypted: Buffer | null;
 		override_profile_ids_json: string;
 		auto_profile_ids_json: string;
+		manual_profile_ids_json: string | null;
 		calendar_profile_id: number | null;
 		overridden: number;
 	}>;
@@ -533,6 +558,7 @@ export function getEventsInRange(from: number, to: number): EventRow[] {
 		profileIds: resolveProfileIds(
 			r.override_profile_ids_json,
 			r.auto_profile_ids_json,
+			r.manual_profile_ids_json,
 			r.calendar_profile_id
 		),
 		startTs: r.start_ts,
@@ -579,6 +605,7 @@ export function getSyncedEventsLean(
 		location: string | null;
 		override_profile_ids_json: string;
 		auto_profile_ids_json: string;
+		manual_profile_ids_json: string | null;
 		calendar_profile_id: number | null;
 		overridden: number;
 	}>;
@@ -590,6 +617,7 @@ export function getSyncedEventsLean(
 		profileIds: resolveProfileIds(
 			r.override_profile_ids_json,
 			r.auto_profile_ids_json,
+			r.manual_profile_ids_json,
 			r.calendar_profile_id
 		),
 		startTs: r.start_ts,

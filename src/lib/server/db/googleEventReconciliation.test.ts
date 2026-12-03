@@ -34,6 +34,13 @@ describe('Google event reconciliation', () => {
 				external_id TEXT NOT NULL,
 				PRIMARY KEY (calendar_id, external_id)
 			);
+			CREATE TABLE event_profile_selections (
+				calendar_id INTEGER NOT NULL,
+				external_id TEXT NOT NULL,
+				profile_ids_json TEXT NOT NULL,
+				updated_at INTEGER NOT NULL,
+				PRIMARY KEY (calendar_id, external_id)
+			);
 		`);
 		mocks.getDb.mockReturnValue(db);
 	});
@@ -51,6 +58,9 @@ describe('Google event reconciliation', () => {
 				(4, 'kept'),
 				(4, 'deleted'),
 				(4, 'outside-window');
+			INSERT INTO event_profile_selections VALUES
+				(4, 'deleted', '[2]', 1),
+				(4, 'kept', '[1]', 1);
 		`);
 
 		const removed = reconcileGoogleCalendarEvents(4, 100, 300, ['kept']);
@@ -76,6 +86,15 @@ describe('Google event reconciliation', () => {
 				}>
 			).map((row) => row.external_id)
 		).toEqual(['kept', 'outside-window']);
+		expect(
+			(
+				db
+					.prepare(
+						'SELECT external_id FROM event_profile_selections WHERE calendar_id = 4 ORDER BY external_id'
+					)
+					.all() as Array<{ external_id: string }>
+			).map((row) => row.external_id)
+		).toEqual(['kept']);
 		expect(db.prepare('SELECT COUNT(*) AS count FROM events WHERE calendar_id = 5').get()).toEqual({
 			count: 1
 		});

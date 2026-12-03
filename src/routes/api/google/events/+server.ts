@@ -1,7 +1,11 @@
 import { error, json } from '@sveltejs/kit';
 import { z } from 'zod';
 import { insertEvent, listCalendars, updateEvent } from '$lib/server/google';
-import { getCalendarById, getEventCalendarExternalId } from '$lib/server/db/repo';
+import {
+	getCalendarById,
+	getEventCalendarExternalId,
+	setEventProfileSelection
+} from '$lib/server/db/repo';
 import { runGoogleAccountOperation, validGoogleAccessToken, syncGoogle } from '$lib/server/sync';
 import { publishLive } from '$lib/server/live';
 import { logEvent } from '$lib/server/debugLog';
@@ -14,11 +18,13 @@ const Body = z.object({
 	startTs: z.number().int(),
 	endTs: z.number().int(),
 	allDay: z.boolean(),
-	location: z.string().trim().max(120).optional()
+	location: z.string().trim().max(120).optional(),
+	profileIds: z.array(z.number().int().positive()).max(50).optional()
 });
 
 /** Create or update an event only on a calendar this Google account owns. */
 export const POST: RequestHandler = async ({ request }) => {
+	let eventProfileRef: { calendarId: number; externalId: string } | null = null;
 	await runGoogleAccountOperation(async () => {
 		const parsed = Body.safeParse(await request.json().catch(() => null));
 		if (!parsed.success) throw error(400, 'Enter a title and valid event times.');
@@ -41,6 +47,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			}
 			externalCalendarId = calendar.externalId;
 			externalEventId = ref.externalId;
+			eventProfileRef = ref;
 		} else {
 			if (input.calendarId === undefined) throw error(400, 'Choose a Google Calendar.');
 			const calendar = getCalendarById(input.calendarId);
@@ -48,6 +55,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				throw error(403, 'Choose a Google Calendar you own.');
 			}
 			externalCalendarId = calendar.externalId;
+			eventProfileRef = { calendarId: calendar.id, externalId: '' };
 		}
 
 		let ownedCalendars;
@@ -79,10 +87,18 @@ export const POST: RequestHandler = async ({ request }) => {
 			if (externalEventId) {
 				await updateEvent(accessToken, externalCalendarId, externalEventId, event);
 			} else {
-				await insertEvent(accessToken, externalCalendarId, event);
+				const created = await insertEvent(accessToken, externalCalendarId, event);
+				if (eventProfileRef) eventProfileRef.externalId = created.id;
 			}
 		} catch (e) {
 			throw error(502, e instanceof Error ? e.message : 'Google Calendar rejected the save.');
+		}
+		if (input.profileIds !== undefined && eventProfileRef?.externalId) {
+			setEventProfileSelection(
+				eventProfileRef.calendarId,
+				eventProfileRef.externalId,
+				input.profileIds
+			);
 		}
 	});
 

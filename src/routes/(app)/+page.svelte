@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { family } from '$lib/stores/family.svelte';
 	import type { LocalEvent } from '$lib/stores/family.svelte';
 	import type { FamilyEvent } from '$lib/types';
@@ -36,6 +37,7 @@
 	let ownedGoogleCalendarIds = $state<number[]>([]);
 	let googleCalendarError = $state('');
 	let suppressEventClick = false;
+	let gridWrap: HTMLDivElement;
 
 	$effect(() => {
 		let active = true;
@@ -146,7 +148,8 @@
 		return `${fmt(weekStart)} – ${fmt(end)}`;
 	});
 
-	function movePeriod(amount: number) {
+	async function movePeriod(amount: number, animateWeekSlide = false) {
+		const wasWeekView = viewMode === 'week';
 		const next = new Date(viewDate);
 		if (viewMode === 'week') next.setDate(next.getDate() + amount * 7);
 		else {
@@ -154,6 +157,14 @@
 			next.setMonth(next.getMonth() + amount);
 		}
 		viewDate = next;
+		if (!animateWeekSlide || !wasWeekView) return;
+		await tick();
+		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || !gridWrap) return;
+		for (const animation of gridWrap.getAnimations()) animation.cancel();
+		gridWrap.animate(
+			[{ transform: `translateX(${amount > 0 ? 36 : -36}px)` }, { transform: 'translateX(0)' }],
+			{ duration: 220, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' }
+		);
 	}
 
 	function goToToday() {
@@ -181,7 +192,7 @@
 			const dx = e.clientX - swipeStart.x;
 			const dy = e.clientY - swipeStart.y;
 			if (Math.abs(dx) >= 60 && Math.abs(dx) > Math.abs(dy) * 1.3) {
-				movePeriod(dx < 0 ? 1 : -1);
+				void movePeriod(dx < 0 ? 1 : -1, true);
 			}
 		}
 		activePointers.delete(e.pointerId);
@@ -253,6 +264,7 @@
 
 	<div
 		class="grid-wrap"
+		bind:this={gridWrap}
 		data-native-scroll
 		role="region"
 		aria-label="Calendar"
@@ -280,6 +292,7 @@
 			class="fab qr"
 			type="button"
 			aria-label="Add from phone"
+			title="Add from phone"
 			onclick={() => (qrOpen = true)}
 		>
 			<svg
@@ -304,8 +317,9 @@
 				/>
 			</svg>
 		</button>
-		<button class="fab plus" type="button" aria-label="New event" onclick={openNew}>
+		<button class="fab plus" type="button" aria-label="Add event" onclick={openNew}>
 			<Plus size={26} strokeWidth={2.4} />
+			<span>Add event</span>
 		</button>
 	</div>
 {/if}
@@ -341,18 +355,19 @@
 	.fabs {
 		position: fixed;
 		right: var(--space-5);
-		/* Clears the bottom tab bar in portrait mode, where it would otherwise
-		   sit on top of the last couple of nav items. */
-		bottom: calc(var(--space-5) + var(--bottom-nav-clearance, 0px));
+		bottom: calc(
+			var(--space-5) + var(--bottom-nav-clearance, 0px) + env(safe-area-inset-bottom, 0px)
+		);
 		z-index: 50;
 		display: flex;
-		flex-direction: column;
+		flex-direction: row;
 		align-items: center;
 		gap: var(--space-3);
 	}
 	.fab {
 		display: grid;
 		place-items: center;
+		flex: none;
 		border-radius: var(--radius-pill);
 		box-shadow: var(--shadow-float);
 		transition: transform var(--dur-quick) var(--ease-out);
@@ -361,14 +376,20 @@
 		transform: scale(0.94);
 	}
 	.fab.plus {
-		width: 60px;
+		width: 132px;
 		height: 60px;
+		display: flex;
+		justify-content: center;
+		gap: var(--space-2);
+		padding: 0 14px;
 		background: var(--color-text-primary);
 		color: var(--color-surface);
+		font-size: var(--text-base);
+		font-weight: var(--weight-semibold);
 	}
 	.fab.qr {
-		width: 46px;
-		height: 46px;
+		width: 52px;
+		height: 52px;
 		background: var(--color-surface);
 		color: var(--color-text-primary);
 	}
