@@ -182,10 +182,6 @@
 				><Link2 size={16} /> {status.account ?? 'Google account connected'}</span
 			>
 			<div class="actions">
-				<button type="button" class="btn" disabled={syncing} onclick={syncNow}>
-					<RefreshCw size={16} />
-					{syncing ? 'Syncing…' : 'Sync now'}
-				</button>
 				<button type="button" class="btn primary" disabled={connecting} onclick={connect}>
 					<Link2 size={16} />
 					{connecting ? 'Opening Google…' : 'Switch account'}
@@ -203,6 +199,15 @@
 			<button type="button" class="btn primary" disabled={connecting} onclick={connect}>
 				<Link2 size={16} />
 				{connecting ? 'Opening Google…' : 'Connect a shared account'}
+			</button>
+		</div>
+	{/if}
+
+	{#if status?.allConnections?.length}
+		<div class="sync-action">
+			<button type="button" class="btn" disabled={syncing} onclick={syncNow}>
+				<RefreshCw size={16} />
+				{syncing ? 'Syncing…' : 'Sync now'}
 			</button>
 		</div>
 	{/if}
@@ -335,6 +340,9 @@
 	.actions {
 		display: flex;
 		gap: var(--space-2);
+	}
+	.sync-action {
+		display: flex;
 	}
 	.btn {
 		display: inline-flex;
