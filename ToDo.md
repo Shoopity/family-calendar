@@ -1,3 +1,5 @@
 - Add Google Photos connectivity
 - Add the ability to edit existing Google Calendar Events
 - Add the option to choose between Light/Dark/Auto Mode (currently Auto is the only option)
+- Google Keep integration is probably a no-go since there doesn't appear to be any Keep APIs for Consumer Google Accounts
+  - Check on Google Tasks integration
