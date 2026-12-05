@@ -93,6 +93,95 @@ export function deleteOAuthToken(provider: string, profileId?: number): void {
 		.run(provider, profileId ?? null);
 }
 
+function clearGoogleAccountData(db: ReturnType<typeof getDb>): void {
+	db.prepare('DELETE FROM oauth_tokens WHERE provider = ?').run('google');
+	db.prepare('DELETE FROM calendars WHERE provider = ?').run('google');
+}
+
+/** Remove every Google identity and its cached calendars/events atomically. */
+export function clearGoogleAccount(): void {
+	const db = getDb();
+	db.transaction(() => clearGoogleAccountData(db))();
+}
+
+export function getGoogleCalendarSelections(accountEmail: string): Map<string, boolean> {
+	const rows = getDb()
+		.prepare(
+			'SELECT calendar_external_id, selected FROM google_calendar_selections WHERE account_email = ?'
+		)
+		.all(accountEmail) as Array<{ calendar_external_id: string; selected: number }>;
+	return new Map(rows.map((row) => [row.calendar_external_id, !!row.selected]));
+}
+
+/** Create initial per-account defaults and add newly discovered calendars unchecked. */
+export function ensureGoogleCalendarSelections(
+	accountEmail: string,
+	calendars: Array<{ id: string; primary?: boolean }>
+): Map<string, boolean> {
+	const db = getDb();
+	db.transaction(() => {
+		const existing = db
+			.prepare('SELECT COUNT(*) AS count FROM google_calendar_selections WHERE account_email = ?')
+			.get(accountEmail) as { count: number };
+		const insert = db.prepare(
+			`INSERT OR IGNORE INTO google_calendar_selections
+				(account_email, calendar_external_id, selected, updated_at)
+			 VALUES (?, ?, ?, ?)`
+		);
+		const now = Math.floor(Date.now() / 1000);
+		for (const calendar of calendars) {
+			insert.run(accountEmail, calendar.id, existing.count === 0 && calendar.primary ? 1 : 0, now);
+		}
+	})();
+	return getGoogleCalendarSelections(accountEmail);
+}
+
+/** Persist this account's full current selection list without changing Google. */
+export function saveGoogleCalendarSelections(
+	accountEmail: string,
+	calendars: Array<{ id: string; selected: boolean }>
+): void {
+	const db = getDb();
+	db.transaction(() => {
+		db.prepare('DELETE FROM google_calendar_selections WHERE account_email = ?').run(accountEmail);
+		const insert = db.prepare(
+			`INSERT INTO google_calendar_selections
+				(account_email, calendar_external_id, selected, updated_at)
+			 VALUES (?, ?, ?, ?)`
+		);
+		const now = Math.floor(Date.now() / 1000);
+		for (const calendar of calendars) {
+			insert.run(accountEmail, calendar.id, calendar.selected ? 1 : 0, now);
+		}
+	})();
+}
+
+/** Drop cached events for unchecked calendars belonging to this Google token. */
+export function clearUnselectedGoogleCalendarEvents(
+	profileId: number | undefined,
+	calendarIds: string[]
+): void {
+	if (calendarIds.length === 0) return;
+	const placeholders = calendarIds.map(() => '?').join(', ');
+	getDb()
+		.prepare(
+			`DELETE FROM events WHERE calendar_id IN (
+				SELECT id FROM calendars
+				WHERE provider = 'google' AND profile_id IS ? AND external_id IN (${placeholders})
+			)`
+		)
+		.run(profileId ?? null, ...calendarIds);
+}
+
+/** Replace every Google identity and its cached calendars/events atomically. */
+export function replaceGoogleAccount(token: StoredToken): void {
+	const db = getDb();
+	db.transaction(() => {
+		clearGoogleAccountData(db);
+		saveOAuthToken({ ...token, provider: 'google', profileId: undefined });
+	})();
+}
+
 // --- Calendars + events ---
 
 export function upsertCalendar(c: {
@@ -161,6 +250,10 @@ export function getCalendars(provider?: string): CalendarRow[] {
 		lastSync: r.last_sync,
 		isBirthdays: !!r.is_birthdays
 	}));
+}
+
+export function getCalendarById(id: number): CalendarRow | null {
+	return getCalendars().find((calendar) => calendar.id === id) ?? null;
 }
 
 export function setCalendarSynced(id: number): void {
@@ -248,6 +341,58 @@ export function upsertEvent(e: SyncedEvent): void {
 		});
 }
 
+/** Store the event's family-profile tags locally without pinning its Google fields. */
+export function setEventProfileSelection(
+	calendarId: number,
+	externalId: string,
+	profileIds: number[]
+): void {
+	getDb()
+		.prepare(
+			`INSERT INTO event_profile_selections (calendar_id, external_id, profile_ids_json, updated_at)
+				 VALUES (?, ?, ?, ?)
+				 ON CONFLICT(calendar_id, external_id) DO UPDATE SET
+					profile_ids_json=excluded.profile_ids_json, updated_at=excluded.updated_at`
+		)
+		.run(calendarId, externalId, JSON.stringify(profileIds), Math.floor(Date.now() / 1000));
+}
+
+/** Remove cached Google events in a successfully fetched window that no longer exist remotely. */
+export function reconcileGoogleCalendarEvents(
+	calendarId: number,
+	timeMin: number,
+	timeMax: number,
+	currentExternalIds: string[]
+): number {
+	const db = getDb();
+	const current = new Set(currentExternalIds);
+	const reconcile = db.transaction(() => {
+		const cached = db
+			.prepare(
+				`SELECT external_id FROM events
+					 WHERE calendar_id = ? AND start_ts < ? AND end_ts > ?`
+			)
+			.all(calendarId, timeMax, timeMin) as Array<{ external_id: string }>;
+		const staleIds = cached
+			.map((event) => event.external_id)
+			.filter((externalId) => !current.has(externalId));
+		const removeOverride = db.prepare(
+			'DELETE FROM event_overrides WHERE calendar_id = ? AND external_id = ?'
+		);
+		const removeProfileSelection = db.prepare(
+			'DELETE FROM event_profile_selections WHERE calendar_id = ? AND external_id = ?'
+		);
+		const removeEvent = db.prepare('DELETE FROM events WHERE calendar_id = ? AND external_id = ?');
+		for (const externalId of staleIds) {
+			removeOverride.run(calendarId, externalId);
+			removeProfileSelection.run(calendarId, externalId);
+			removeEvent.run(calendarId, externalId);
+		}
+		return staleIds.length;
+	});
+	return reconcile();
+}
+
 /** (calendar_id, external_id) for a synced event's current numeric row id —
  *  event_overrides is keyed by the former (stable across syncs), but the
  *  phone only ever has the latter (it's what's in the merged event list),
@@ -323,18 +468,20 @@ export interface EventRow {
 }
 
 const EVENT_SELECT = `
-	e.id, e.calendar_id, e.title, e.description_encrypted,
+	e.id, e.calendar_id, c.provider, e.title, e.description_encrypted,
 	COALESCE(o.start_ts, e.start_ts) AS start_ts,
 	COALESCE(o.end_ts, e.end_ts) AS end_ts,
 	COALESCE(o.all_day, e.all_day) AS all_day,
 	COALESCE(o.location, e.location) AS location,
 	COALESCE(o.profile_ids_json, '[]') AS override_profile_ids_json,
 	e.profile_ids_json AS auto_profile_ids_json,
+	ep.profile_ids_json AS manual_profile_ids_json,
 	c.profile_id AS calendar_profile_id,
 	(o.calendar_id IS NOT NULL) AS overridden
 	FROM events e
 	JOIN calendars c ON c.id = e.calendar_id
 	LEFT JOIN event_overrides o ON o.calendar_id = e.calendar_id AND o.external_id = e.external_id
+	LEFT JOIN event_profile_selections ep ON ep.calendar_id = e.calendar_id AND ep.external_id = e.external_id
 `;
 
 /** Who an event is for, layering three sources — a phone-side manual
@@ -352,8 +499,10 @@ const EVENT_SELECT = `
 function resolveProfileIds(
 	overrideJson: string,
 	autoJson: string,
+	manualJson: string | null,
 	calendarProfileId: number | null
 ): number[] {
+	if (manualJson !== null) return tryParseIdArray(manualJson) ?? [];
 	// A phone edit's own empty profileIds means "nothing pinned, defer" (see
 	// EventOverrideInput) — a real override always has at least one id, so
 	// only a *non-empty* parsed array counts as one actually being present.
@@ -399,6 +548,7 @@ export function getEventsInRange(from: number, to: number): EventRow[] {
 		description_encrypted: Buffer | null;
 		override_profile_ids_json: string;
 		auto_profile_ids_json: string;
+		manual_profile_ids_json: string | null;
 		calendar_profile_id: number | null;
 		overridden: number;
 	}>;
@@ -408,6 +558,7 @@ export function getEventsInRange(from: number, to: number): EventRow[] {
 		profileIds: resolveProfileIds(
 			r.override_profile_ids_json,
 			r.auto_profile_ids_json,
+			r.manual_profile_ids_json,
 			r.calendar_profile_id
 		),
 		startTs: r.start_ts,
@@ -427,6 +578,9 @@ export function getSyncedEventsLean(
 	to: number
 ): Array<{
 	id: number;
+	sourceCalendarId: number;
+	sourceEventId: number;
+	sourceProvider: string;
 	profileIds: number[];
 	startTs: number;
 	endTs: number;
@@ -442,6 +596,8 @@ export function getSyncedEventsLean(
 		)
 		.all(to, from) as Array<{
 		id: number;
+		calendar_id: number;
+		provider: string;
 		start_ts: number;
 		end_ts: number;
 		all_day: number;
@@ -449,14 +605,19 @@ export function getSyncedEventsLean(
 		location: string | null;
 		override_profile_ids_json: string;
 		auto_profile_ids_json: string;
+		manual_profile_ids_json: string | null;
 		calendar_profile_id: number | null;
 		overridden: number;
 	}>;
 	return rows.map((r) => ({
 		id: r.id,
+		sourceCalendarId: r.calendar_id,
+		sourceEventId: r.id,
+		sourceProvider: r.provider,
 		profileIds: resolveProfileIds(
 			r.override_profile_ids_json,
 			r.auto_profile_ids_json,
+			r.manual_profile_ids_json,
 			r.calendar_profile_id
 		),
 		startTs: r.start_ts,
@@ -466,6 +627,33 @@ export function getSyncedEventsLean(
 		location: r.location ?? undefined,
 		overridden: !!r.overridden
 	}));
+}
+
+/** Fetch sensitive description and calendar label only when an event is opened. */
+export function getSyncedEventDetails(
+	id: number
+): { provider: string; calendarName: string | null; description?: string } | null {
+	if (!dbExists()) return null;
+	const row = getDb()
+		.prepare(
+			`SELECT c.provider, c.name AS calendar_name, e.description_encrypted
+			 FROM events e
+			 JOIN calendars c ON c.id = e.calendar_id
+			 WHERE e.id = ?`
+		)
+		.get(id) as
+		| {
+				provider: string;
+				calendar_name: string | null;
+				description_encrypted: Buffer | null;
+		  }
+		| undefined;
+	if (!row) return null;
+	return {
+		provider: row.provider,
+		calendarName: row.calendar_name,
+		description: row.description_encrypted ? decryptString(row.description_encrypted) : undefined
+	};
 }
 
 // Re-export blob helpers for callers that need them.

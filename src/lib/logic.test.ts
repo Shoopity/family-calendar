@@ -1,9 +1,96 @@
 import { describe, it, expect } from 'vitest';
-import { isWithinWindow } from './time';
+import {
+	centeredScrollTop,
+	formatEventDateTime,
+	isWithinWindow,
+	shouldShowTouchScreensaver,
+	timeSlots
+} from './time';
 import { choreStatsFor } from './server/familydata';
 import { normalizeIcsUrl } from './server/ical';
 
 const at = (h: number, m = 0) => new Date(2026, 0, 15, h, m);
+
+describe('formatEventDateTime', () => {
+	it('shows a timed event date and time range', () => {
+		const start = new Date(2026, 11, 3, 9);
+		const end = new Date(2026, 11, 3, 10, 30);
+
+		expect(formatEventDateTime(start, end, false)).toEqual({
+			date: start.toLocaleDateString(undefined, {
+				weekday: 'long',
+				year: 'numeric',
+				month: 'long',
+				day: 'numeric'
+			}),
+			time: '9 - 10:30 AM'
+		});
+	});
+
+	it('shows an all-day event date without a time range', () => {
+		const start = new Date(2026, 11, 3);
+		const end = new Date(2026, 11, 4);
+
+		const result = formatEventDateTime(start, end, true);
+
+		expect(result.date).toBe(
+			start.toLocaleDateString(undefined, {
+				weekday: 'long',
+				year: 'numeric',
+				month: 'long',
+				day: 'numeric'
+			})
+		);
+		expect(result.time).toBe('All day');
+	});
+});
+
+describe('full-day timeline slots', () => {
+	it('includes midnight and the following midnight', () => {
+		const slots = timeSlots(0, 24);
+
+		expect(slots[0].hour).toBe(0);
+		expect(slots.at(-1)?.hour).toBe(24);
+		expect(slots).toHaveLength(49);
+	});
+});
+
+describe('centered calendar scroll position', () => {
+	it('centers the requested time without exceeding the scrollable range', () => {
+		expect(centeredScrollTop(12, 64, 720, 1536)).toBe(408);
+		expect(centeredScrollTop(1, 64, 720, 1536)).toBe(0);
+		expect(centeredScrollTop(23, 64, 720, 1536)).toBe(816);
+	});
+});
+
+describe('touch screensaver idle behavior', () => {
+	const defaults = {
+		now: 600_001,
+		lastActivity: 0,
+		snoozedUntil: 0,
+		idleMinutes: 10,
+		enabled: true,
+		sleepActive: false,
+		forceSleep: false
+	};
+
+	it('does not interrupt activity and starts only after the configured idle timeout', () => {
+		expect(shouldShowTouchScreensaver({ ...defaults, now: 600_000 })).toBe(false);
+		expect(shouldShowTouchScreensaver({ ...defaults, now: 600_001 })).toBe(true);
+		expect(shouldShowTouchScreensaver({ ...defaults, now: 600_001, lastActivity: 600_001 })).toBe(
+			false
+		);
+	});
+
+	it('respects disabled idle mode and the wake snooze during scheduled sleep', () => {
+		expect(
+			shouldShowTouchScreensaver({ ...defaults, enabled: false, idleMinutes: 0, sleepActive: true })
+		).toBe(false);
+		expect(
+			shouldShowTouchScreensaver({ ...defaults, now: 500, sleepActive: true, snoozedUntil: 10_000 })
+		).toBe(false);
+	});
+});
 
 describe('isWithinWindow (sleep schedule)', () => {
 	it('handles a window inside one day', () => {

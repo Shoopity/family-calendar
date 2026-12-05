@@ -1,16 +1,5 @@
 <script lang="ts">
-	/**
-	 * Connect one Google account, in either of the two places that needs it:
-	 *
-	 *  - Settings, against a real `profileId`.
-	 *  - The setup wizard, where the person is still a draft and has no id
-	 *    yet, so the grant is held on the pairing session against
-	 *    `draftProfileId` and written out by /setup/complete.
-	 *
-	 * One component rather than a wizard copy: a near-identical second copy of
-	 * the settings UI is exactly how the phone remote ended up missing half
-	 * the features it was supposed to have.
-	 */
+	/** Profile-specific sign-in is started from the Pi because OAuth returns to its loopback URL. */
 	import { onMount } from 'svelte';
 	import { X, Check } from 'lucide-svelte';
 	import Spinner from './Spinner.svelte';
@@ -25,11 +14,7 @@
 
 	let connected = $state(false);
 	let accountEmail = $state<string | null>(null);
-	let showingFlow = $state(false);
-	let userCode = $state<string | null>(null);
-	let verificationUrl = $state<string | null>(null);
-	let deviceCode = $state<string | null>(null);
-	let isPolling = $state(false);
+	let openingGoogle = $state(false);
 	let error = $state<string | null>(null);
 
 	onMount(async () => {
@@ -57,61 +42,24 @@
 
 	async function startConnect() {
 		error = null;
+		if (wizardMode) {
+			error =
+				'Complete setup first, then connect Google from Settings in the Raspberry Pi browser.';
+			return;
+		}
+		openingGoogle = true;
 		try {
-			const qs = wizardMode || profileId === undefined ? '' : `?profileId=${profileId}`;
+			const qs = profileId === undefined ? '' : `?profileId=${profileId}`;
 			const res = await fetch(`/api/google/connect${qs}`, { method: 'POST' });
 			if (!res.ok) {
 				const body = await res.json().catch(() => null);
 				throw new Error(body?.message || 'Could not start Google sign-in');
 			}
-			const { userCode: uc, verificationUrl: vu, deviceCode: dc } = await res.json();
-			userCode = uc;
-			verificationUrl = vu;
-			deviceCode = dc;
-			showingFlow = true;
-			// Must be set BEFORE scheduling the poll: pollForToken bails when it
-			// is false, so the first tick used to return immediately and nothing
-			// ever noticed the authorisation until the button was pressed again.
-			isPolling = true;
-			setTimeout(pollForToken, 1000);
+			const { authorizationUrl } = await res.json();
+			window.location.assign(authorizationUrl);
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Failed to start Google sign-in';
-		}
-	}
-
-	async function pollForToken() {
-		if (!deviceCode || !isPolling) return;
-		try {
-			const res = await fetch('/api/google/poll', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify(
-					wizardMode ? { deviceCode, setupToken, draftProfileId } : { deviceCode, profileId }
-				)
-			});
-			const result = await res.json();
-
-			if (result.status === 'granted') {
-				connected = true;
-				accountEmail = result.accountEmail ?? null;
-				showingFlow = false;
-				userCode = null;
-				isPolling = false;
-				return;
-			}
-
-			if (result.status === 'pending' || result.status === 'slow_down') {
-				setTimeout(pollForToken, 3000);
-				return;
-			}
-
-			error = result.error || 'Authorization failed';
-			isPolling = false;
-			showingFlow = false;
-		} catch (e) {
-			error = e instanceof Error ? e.message : 'Authorization failed';
-			isPolling = false;
-			showingFlow = false;
+			openingGoogle = false;
 		}
 	}
 
@@ -149,29 +97,15 @@
 				<X size={14} />
 			</button>
 		</div>
-	{:else if showingFlow && userCode && verificationUrl}
-		<div class="flow">
-			<div class="instructions">
-				<p>Sign in with your Google account:</p>
-				<ol>
-					<li>
-						Visit: <a href={verificationUrl} target="_blank" rel="noopener">{verificationUrl}</a>
-					</li>
-					<li>Enter code: <strong>{userCode}</strong></li>
-					<li class="waiting">
-						<Spinner size={14} label="Waiting for Google" /> Waiting for authorisation…
-					</li>
-				</ol>
-			</div>
-			{#if error}
-				<p class="error">{error}</p>
-			{/if}
-		</div>
+	{:else if wizardMode}
+		<p class="type-caption instructions">
+			After setup, connect Google from Calendar accounts in Settings using the Raspberry Pi browser.
+		</p>
 	{:else}
-		<button type="button" class="connect" onclick={startConnect}>
-			{#if isPolling}
+		<button type="button" class="connect" disabled={openingGoogle} onclick={startConnect}>
+			{#if openingGoogle}
 				<Spinner size={14} />
-				Waiting…
+				Opening Google…
 			{:else}
 				Connect Google Calendar
 			{/if}
@@ -266,43 +200,11 @@
 		}
 	}
 
-	.flow {
-		width: 100%;
-	}
-
 	.instructions {
-		font-size: var(--text-sm);
 		color: var(--color-text-secondary);
 	}
-
-	.instructions p {
-		margin: 0 0 8px 0;
-		font-weight: var(--weight-medium);
-		color: var(--color-text-primary);
-	}
-
-	.instructions ol {
-		margin: 0;
-		padding-left: 20px;
-	}
-
-	.instructions li {
-		margin: 4px 0;
-	}
-
-	.instructions a {
-		color: var(--color-accent);
-		text-decoration: none;
-	}
-
-	.instructions a:hover {
-		text-decoration: underline;
-	}
-
-	.waiting {
-		display: flex;
-		align-items: center;
-		gap: 6px;
+	.connect:disabled {
+		opacity: 0.6;
 	}
 	.error {
 		margin-top: 8px;

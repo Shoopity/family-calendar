@@ -37,6 +37,7 @@ export function dragScroll(node: HTMLElement, opts: Options = {}) {
 	function onPointerDown(e: PointerEvent) {
 		// Ignore secondary buttons; let mouse wheels/precise pointers scroll natively.
 		if (e.button !== 0) return;
+		if (e.target instanceof Element && e.target.closest('[data-native-scroll]')) return;
 		cancelAnimationFrame(momentum);
 		pointerId = e.pointerId;
 		startX = lastX = e.clientX;

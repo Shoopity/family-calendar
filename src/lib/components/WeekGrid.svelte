@@ -1,25 +1,84 @@
 <script lang="ts">
+	import { onMount, untrack } from 'svelte';
 	import type { FamilyEvent, ProfileColor } from '$lib/types';
 	import { family } from '$lib/stores/family.svelte';
 	import { profileColorVar } from '$lib/design/colors';
-	import { fractionalHour, timeSlots, weekColumns } from '$lib/time';
+	import { centeredScrollTop, fractionalHour, timeSlots, weekColumns } from '$lib/time';
 	import EventCard from './EventCard.svelte';
+	import { Minus, Plus } from 'lucide-svelte';
 
 	let {
 		weekStart,
 		events,
 		days = 7,
-		onEventClick
+		onEventClick,
+		centerRequest = 0,
+		zoomLevel = $bindable(2)
 	}: {
 		weekStart: Date;
 		events: FamilyEvent[];
 		days?: number;
 		onEventClick?: (e: FamilyEvent) => void;
+		centerRequest?: number;
+		zoomLevel?: number;
 	} = $props();
 
-	const configStartHour = $derived(family.config.view.dayStartHour);
-	const configEndHour = $derived(family.config.view.dayEndHour);
 	const columns = $derived(weekColumns(weekStart, days));
+	const startHour = 0;
+	const endHour = 24;
+	const span = endHour - startHour;
+	const slots = $derived(timeSlots(startHour, endHour, family.config.view.clock24h));
+
+	let timeScroll: HTMLDivElement;
+	let fitHourHeight = $state(32);
+	const hourHeight = $derived(fitHourHeight * zoomLevel);
+	let previousCenterRequest = untrack(() => centerRequest);
+	let userScrolled = false;
+	const pointers = new Map<number, { x: number; y: number }>();
+	let pinchStartDistance = 0;
+	let pinchStartZoom = 1;
+
+	$effect(() => {
+		if (!timeScroll || span <= 0) return;
+		const measure = () => {
+			fitHourHeight = Math.max(1, (timeScroll.clientHeight - 2) / span);
+		};
+		const observer = new ResizeObserver(measure);
+		observer.observe(timeScroll);
+		measure();
+		return () => observer.disconnect();
+	});
+
+	function pointerDown(e: PointerEvent) {
+		if (e.pointerType !== 'touch') return;
+		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		if (pointers.size === 2) {
+			const [a, b] = [...pointers.values()];
+			pinchStartDistance = Math.hypot(a.x - b.x, a.y - b.y);
+			pinchStartZoom = zoomLevel;
+		}
+	}
+
+	function pointerMove(e: PointerEvent) {
+		if (!pointers.has(e.pointerId)) return;
+		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		if (pointers.size < 2 || pinchStartDistance <= 0) return;
+		const [a, b] = [...pointers.values()];
+		setZoom(pinchStartZoom * (Math.hypot(a.x - b.x, a.y - b.y) / pinchStartDistance));
+	}
+
+	function pointerUp(e: PointerEvent) {
+		pointers.delete(e.pointerId);
+		if (pointers.size < 2) pinchStartDistance = 0;
+	}
+
+	function changeZoom(amount: number) {
+		setZoom(zoomLevel + amount);
+	}
+
+	function setZoom(value: number) {
+		zoomLevel = Math.min(4, Math.max(1, value));
+	}
 
 	function dayIndex(d: Date): number {
 		const day = new Date(d);
@@ -30,46 +89,46 @@
 	const allDayEvents = $derived(events.filter((e) => e.allDay));
 	const timedEvents = $derived(events.filter((e) => !e.allDay));
 
-	// Ticks once a minute — just enough to keep the rolling window and the
-	// current-time line honest without a real-time-per-second redraw.
+	// Ticks once a minute so the current-time line stays accurate.
 	let now = $state(new Date());
 	$effect(() => {
 		const id = setInterval(() => (now = new Date()), 60_000);
 		return () => clearInterval(id);
 	});
 
-	// Rolling window: only meaningful when today is actually one of the
-	// visible columns — browsing to a different week falls back to the full
-	// configured day range, since "centered on now" has no anchor there.
 	const todayColIndex = $derived(columns.findIndex((c) => c.isToday));
 	const showingToday = $derived(todayColIndex >= 0);
 
-	const ROLL_BEFORE_H = 3;
-	const ROLL_AFTER_H = 4;
-	// How much further past the base window to look for a next event worth
-	// pulling into view — past this, a gap just means "nothing to compress
-	// toward," not "keep expanding."
-	const ROLL_EXTEND_MAX_H = 3;
+	function centerCurrentTime(force = false) {
+		if (!timeScroll || !showingToday) return;
+		if (!force && userScrolled) return;
+		timeScroll.scrollTop = centeredScrollTop(
+			fractionalHour(now),
+			hourHeight,
+			timeScroll.clientHeight,
+			timeScroll.scrollHeight
+		);
+	}
 
-	const startHour = $derived.by(() => {
-		if (!showingToday) return configStartHour;
-		return Math.max(configStartHour, Math.floor(fractionalHour(now) - ROLL_BEFORE_H));
+	onMount(() => {
+		let firstFrame = 0;
+		let secondFrame = 0;
+		firstFrame = requestAnimationFrame(() => {
+			secondFrame = requestAnimationFrame(() => centerCurrentTime());
+		});
+		return () => {
+			cancelAnimationFrame(firstFrame);
+			cancelAnimationFrame(secondFrame);
+		};
 	});
-	const endHour = $derived.by(() => {
-		if (!showingToday) return configEndHour;
-		const base = Math.min(configEndHour, Math.ceil(fractionalHour(now) + ROLL_AFTER_H));
-		// A gap right after the base window, with something worth showing just
-		// past it, gets pulled into view instead of leaving dead space — a
-		// genuinely distant next event just doesn't make the cut.
-		const todayEvents = timedEvents.filter((e) => dayIndex(e.start) === todayColIndex);
-		const next = todayEvents
-			.map((e) => fractionalHour(e.start))
-			.filter((h) => h > base && h <= base + ROLL_EXTEND_MAX_H)
-			.sort((a, b) => a - b)[0];
-		return Math.min(configEndHour, next !== undefined ? Math.ceil(next + 0.5) : base);
+
+	$effect(() => {
+		const request = centerRequest;
+		if (request === previousCenterRequest) return;
+		previousCenterRequest = request;
+		requestAnimationFrame(() => centerCurrentTime(true));
 	});
-	const span = $derived(endHour - startHour); // total hours shown
-	const slots = $derived(timeSlots(startHour, endHour, family.config.view.clock24h));
+
 	const nowLinePct = $derived(
 		showingToday && fractionalHour(now) >= startHour && fractionalHour(now) <= endHour
 			? ((fractionalHour(now) - startHour) / span) * 100
@@ -168,7 +227,22 @@
 <div class="grid">
 	<!-- Header row -->
 	<div class="row header">
-		<div class="rail"></div>
+		<div class="rail zoom-controls">
+			<button
+				class="zoom-btn"
+				type="button"
+				aria-label="Zoom out"
+				disabled={zoomLevel <= 1}
+				onclick={() => changeZoom(-0.25)}><Minus size={14} /></button
+			>
+			<button
+				class="zoom-btn"
+				type="button"
+				aria-label="Zoom in"
+				disabled={zoomLevel >= 4}
+				onclick={() => changeZoom(0.25)}><Plus size={14} /></button
+			>
+		</div>
 		<div class="cols" style:--cols={days}>
 			{#each columns as col (col.date.getTime())}
 				<div class="dayhead" class:today={col.isToday}>
@@ -187,67 +261,91 @@
 				{#each allDayEvents as e (e.id)}
 					{@const s = barSpan(e)}
 					{#if s}
-						<div
+						<button
 							class="allday-bar type-caption"
+							type="button"
+							disabled={!onEventClick}
+							aria-label={`${e.title}, all day`}
 							style:left="{(s.start / days) * 100}%"
 							style:width="{((s.end - s.start + 1) / days) * 100}%"
 							style:background={barBackground(e)}
+							onclick={() => onEventClick?.(e)}
 						>
 							{e.title}
-						</div>
+						</button>
 					{/if}
 				{/each}
 			</div>
 		</div>
 	{/if}
 
-	<!-- Time body (fills remaining height) -->
-	<div class="row body">
-		<div class="rail">
-			{#each slots as s (s.hour)}
-				<span
-					class="hourlabel type-caption"
-					class:minor={!s.major}
-					style:top="{((s.hour - startHour) / span) * 100}%"
-				>
-					{s.label}
-				</span>
-			{/each}
-		</div>
-		<div class="cols bodycols" style:--cols={days}>
-			{#each columns as col, i (col.date.getTime())}
-				<div class="daycol" class:today={col.isToday}>
-					{#each slots as s (s.hour)}
-						<div
-							class="hourline"
-							class:minor={!s.major}
-							style:top="{((s.hour - startHour) / span) * 100}%"
-						></div>
-					{/each}
-					{#each layoutDay(i) as p (p.event.id)}
-						<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-						<div
-							class="event-pos"
-							class:clickable={!!onEventClick}
-							style:top="{p.topPct}%"
-							style:height="{p.heightPct}%"
-							style:left="calc({p.leftPct}% + 3px)"
-							style:width="calc({p.widthPct}% - 6px)"
-							role={onEventClick ? 'button' : undefined}
-							tabindex={onEventClick ? 0 : undefined}
-							onclick={() => onEventClick?.(p.event)}
-							onkeydown={(e) => e.key === 'Enter' && onEventClick?.(p.event)}
-						>
-							<EventCard event={p.event} />
-						</div>
-					{/each}
-					{#if col.isToday && nowLinePct !== null}
-						<div class="nowline" style:top="{nowLinePct}%">
-							<span class="nowdot"></span>
-						</div>
-					{/if}
-				</div>
-			{/each}
+	<!-- The day fits by default; zooming in makes this body taller and scrollable. -->
+	<div
+		class="time-scroll"
+		role="region"
+		aria-label="Calendar timeline"
+		bind:this={timeScroll}
+		onpointerdown={pointerDown}
+		onpointermove={pointerMove}
+		onpointerup={pointerUp}
+		onpointercancel={pointerUp}
+		onscroll={() => (userScrolled = true)}
+		style:--body-height="{span * hourHeight}px"
+	>
+		<div class="row body">
+			<div class="rail">
+				{#each slots as s (s.hour)}
+					<span
+						class="hourlabel type-caption"
+						class:minor={!s.major}
+						class:first={s.hour === startHour}
+						class:last={s.hour === endHour}
+						style:top="{((s.hour - startHour) / span) * 100}%"
+					>
+						{s.label}
+					</span>
+				{/each}
+			</div>
+			<div class="cols bodycols" style:--cols={days}>
+				{#each columns as col, i (col.date.getTime())}
+					<div class="daycol" class:today={col.isToday}>
+						{#each slots as s (s.hour)}
+							<div
+								class="hourline"
+								class:minor={!s.major}
+								style:top="{((s.hour - startHour) / span) * 100}%"
+							></div>
+						{/each}
+						{#each layoutDay(i) as p (p.event.id)}
+							<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+							<div
+								class="event-pos"
+								class:clickable={!!onEventClick}
+								style:top="{p.topPct}%"
+								style:height="{p.heightPct}%"
+								style:left="calc({p.leftPct}% + 3px)"
+								style:width="calc({p.widthPct}% - 6px)"
+								role={onEventClick ? 'button' : undefined}
+								tabindex={onEventClick ? 0 : undefined}
+								onclick={() => onEventClick?.(p.event)}
+								onkeydown={(e) => {
+									if (e.key === 'Enter' || e.key === ' ') {
+										e.preventDefault();
+										onEventClick?.(p.event);
+									}
+								}}
+							>
+								<EventCard event={p.event} />
+							</div>
+						{/each}
+						{#if col.isToday && nowLinePct !== null}
+							<div class="nowline" style:top="{nowLinePct}%">
+								<span class="nowdot"></span>
+							</div>
+						{/if}
+					</div>
+				{/each}
+			</div>
 		</div>
 	</div>
 </div>
@@ -265,8 +363,8 @@
 		align-items: stretch;
 	}
 	.body {
-		flex: 1;
-		min-height: 0;
+		flex: none;
+		min-height: max(100%, var(--body-height));
 	}
 	.rail {
 		width: 56px;
@@ -284,6 +382,23 @@
 		flex: 1;
 		display: grid;
 		grid-template-columns: repeat(var(--cols, 7), 1fr);
+	}
+	.zoom-controls {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 2px;
+	}
+	.zoom-btn {
+		display: grid;
+		place-items: center;
+		width: 25px;
+		height: 25px;
+		border-radius: var(--radius-pill);
+		color: var(--color-text-secondary);
+	}
+	.zoom-btn:disabled {
+		opacity: 0.35;
 	}
 
 	/* Header */
@@ -329,6 +444,7 @@
 		position: absolute;
 		top: 5px;
 		height: 24px;
+		border: 0;
 		display: flex;
 		align-items: center;
 		padding: 0 12px;
@@ -339,9 +455,22 @@
 		white-space: nowrap;
 		overflow: hidden;
 		box-shadow: var(--shadow-card);
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.allday-bar:disabled {
+		cursor: default;
 	}
 
 	/* Body */
+	.time-scroll {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		touch-action: pan-y;
+	}
 	.body {
 		border-top: 1px solid var(--color-border-subtle);
 	}
@@ -351,6 +480,12 @@
 		transform: translateY(-50%);
 		color: var(--color-text-tertiary);
 		font-variant-numeric: tabular-nums;
+	}
+	.hourlabel.first {
+		transform: none;
+	}
+	.hourlabel.last {
+		transform: translateY(-100%);
 	}
 	.hourlabel.minor {
 		font-size: 0.8em;

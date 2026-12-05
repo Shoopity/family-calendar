@@ -1,20 +1,36 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { family } from '$lib/stores/family.svelte';
 	import type { LocalEvent } from '$lib/stores/family.svelte';
+	import type { FamilyEvent } from '$lib/types';
 	import { profileColorVar, profileTint } from '$lib/design/colors';
 	import { dateKey } from '$lib/time';
 	import { X, Trash2 } from 'lucide-svelte';
 
 	let {
 		existing = null,
+		existingGoogle = null,
 		onClose,
 		onSaved
 	}: {
 		existing?: LocalEvent | null;
+		existingGoogle?: FamilyEvent | null;
 		onClose: () => void;
 		onSaved: () => void;
 	} = $props();
+
+	interface GoogleCalendarOption {
+		id: number;
+		name: string;
+		primary: boolean;
+		writable: boolean;
+		profileId: number | null;
+		accountEmail: string;
+	}
+
+	function googleCalendarValue(calendar: GoogleCalendarOption) {
+		return `google:${calendar.id}:${calendar.profileId ?? 'shared'}`;
+	}
 
 	function toDate(ts: number) {
 		return new Date(ts * 1000);
@@ -25,8 +41,13 @@
 
 	// Seed the form once from `existing` (the editor is re-mounted per open).
 	const ex = untrack(() => existing);
-	const init = ex ? toDate(ex.startTs) : new Date();
-	const initEnd = ex ? toDate(ex.endTs) : new Date(Date.now() + 3_600_000);
+	const googleEx = untrack(() => existingGoogle);
+	const init = ex ? toDate(ex.startTs) : googleEx ? new Date(googleEx.start) : new Date();
+	const initEnd = ex
+		? toDate(ex.endTs)
+		: googleEx
+			? new Date(googleEx.end)
+			: new Date(Date.now() + 3_600_000);
 
 	let title = $state(ex?.title ?? '');
 	let date = $state(dateKey(init));
@@ -35,8 +56,70 @@
 	let allDay = $state(ex?.allDay ?? false);
 	let location = $state(ex?.location ?? '');
 	let profileIds = $state<number[]>(ex?.profileIds ? [...ex.profileIds] : []);
-	let calendarId = $state(ex?.calendarId ?? 1);
+	let selectedCalendar = $state(
+		googleEx?.sourceCalendarId
+			? `google:${googleEx.sourceCalendarId}`
+			: `local:${ex?.calendarId ?? 1}`
+	);
+	let googleCalendars = $state<GoogleCalendarOption[]>([]);
+	let googleDestinationStatus = $state<'loading' | 'available' | 'not-connected' | 'no-writable'>(
+		'loading'
+	);
+	let loadingCalendars = $state(true);
+	let destinationTouched = false;
+	let saving = $state(false);
 	let error = $state('');
+
+	onMount(async () => {
+		try {
+			const res = await fetch('/api/google/calendars?allAccounts=1');
+			const result = await res.json();
+			if (!res.ok) throw new Error(result.message ?? 'Could not load Google calendars.');
+			googleCalendars = (result.calendars ?? []).filter(
+				(calendar: GoogleCalendarOption) => calendar.writable
+			);
+			googleDestinationStatus = !result.connected
+				? 'not-connected'
+				: googleCalendars.length > 0
+					? 'available'
+					: 'no-writable';
+			if (googleEx?.sourceCalendarId) {
+				const matchingCalendars = googleCalendars.filter(
+					(calendar) => calendar.id === googleEx.sourceCalendarId
+				);
+				const preferredCalendar =
+					matchingCalendars.find(
+						(calendar) =>
+							calendar.profileId !== null && googleEx.profileIds.includes(calendar.profileId)
+					) ??
+					matchingCalendars.find((calendar) => calendar.profileId === null) ??
+					matchingCalendars[0];
+				if (preferredCalendar) selectedCalendar = googleCalendarValue(preferredCalendar);
+			} else if (!ex && !destinationTouched) {
+				const primaryCalendars = googleCalendars.filter((calendar) => calendar.primary);
+				const defaultCalendar =
+					primaryCalendars.find((calendar) => calendar.profileId === null) ??
+					(primaryCalendars.length === 1 ? primaryCalendars[0] : undefined);
+				if (defaultCalendar) selectedCalendar = googleCalendarValue(defaultCalendar);
+			}
+		} catch (e) {
+			error = e instanceof Error ? e.message : 'Could not load Google calendars.';
+		} finally {
+			loadingCalendars = false;
+		}
+	});
+
+	const selectedGoogleCalendar = $derived(
+		googleCalendars.find((calendar) => selectedCalendar === googleCalendarValue(calendar))
+	);
+	const selectedLocalCalendar = $derived(
+		family.localCalendars.find((calendar) => selectedCalendar === `local:${calendar.id}`)
+	);
+
+	function selectCalendar(value: string) {
+		destinationTouched = true;
+		selectedCalendar = value;
+	}
 
 	function toggleProfile(id: number) {
 		profileIds = profileIds.includes(id) ? profileIds.filter((x) => x !== id) : [...profileIds, id];
@@ -48,7 +131,7 @@
 		return Math.floor(new Date(y, m - 1, day, hh, mm, 0, 0).getTime() / 1000);
 	}
 
-	function save() {
+	async function save() {
 		if (!title.trim()) {
 			error = 'Give the event a title.';
 			return;
@@ -64,20 +147,54 @@
 			endTs = tsFrom(date, endTime);
 			if (endTs <= startTs) endTs = startTs + 3_600;
 		}
-		const payload = {
-			title: title.trim(),
-			startTs,
-			endTs,
-			allDay,
-			location: location.trim() || undefined,
-			profileIds,
-			calendarId
-		};
-		if (existing) {
-			family.removeLocalEvent(existing.id);
+		error = '';
+		saving = true;
+		try {
+			if (selectedCalendar.startsWith('google:')) {
+				if (!selectedGoogleCalendar) {
+					throw new Error('Choose a connected Google calendar that you own.');
+				}
+				const response = await fetch('/api/google/events', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						calendarId: selectedGoogleCalendar.id,
+						profileId: selectedGoogleCalendar.profileId,
+						eventId: googleEx?.sourceEventId,
+						title: title.trim(),
+						startTs,
+						endTs,
+						allDay,
+						location: location.trim() || undefined,
+						profileIds
+					})
+				});
+				const result = await response.json().catch(() => ({}));
+				if (!response.ok) throw new Error(result.message ?? 'Google Calendar rejected the save.');
+				onSaved();
+				return;
+			}
+
+			if (googleEx) {
+				throw new Error('Choose an owned Google Calendar to save this event.');
+			}
+			const payload = {
+				title: title.trim(),
+				startTs,
+				endTs,
+				allDay,
+				location: location.trim() || undefined,
+				profileIds,
+				calendarId: Number(selectedCalendar.slice('local:'.length))
+			};
+			if (existing) family.removeLocalEvent(existing.id);
+			family.addLocalEvent(payload);
+			onSaved();
+		} catch (e) {
+			error = e instanceof Error ? e.message : 'Could not save the event.';
+		} finally {
+			saving = false;
 		}
-		family.addLocalEvent(payload);
-		onSaved();
 	}
 
 	function del() {
@@ -95,7 +212,7 @@
 ></div>
 <div class="modal" role="dialog" aria-modal="true" aria-label="New event">
 	<header class="mhead">
-		<h2 class="type-title">{existing ? 'Edit event' : 'New event'}</h2>
+		<h2 class="type-title">{existing || googleEx ? 'Edit event' : 'New event'}</h2>
 		<button type="button" class="close" aria-label="Close" onclick={onClose}><X size={20} /></button
 		>
 	</header>
@@ -111,34 +228,74 @@
 		/>
 	</label>
 
-	<div class="field">
-		<span class="type-label lbl">People</span>
-		<div class="chips">
-			{#each family.profiles as p (p.id)}
-				<button
-					type="button"
-					class="chip"
-					class:on={profileIds.includes(p.id)}
-					style:background={profileIds.includes(p.id) ? profileTint(p.color, 45) : ''}
-					style:box-shadow={profileIds.includes(p.id)
-						? `inset 0 0 0 2px ${profileColorVar(p.color)}`
-						: ''}
-					onclick={() => toggleProfile(p.id)}>{p.avatarEmoji} {p.name}</button
-				>
-			{/each}
-		</div>
-	</div>
-
 	<label class="field">
 		<span class="type-label lbl">Calendar</span>
-		<select class="in" bind:value={calendarId}>
-			{#each family.localCalendars as c (c.id)}
-				<option value={c.id}
-					>{c.name}{c.profileId ? ` (${family.profile(c.profileId)?.name ?? ''})` : ''}</option
-				>
-			{/each}
+		<select
+			class="in"
+			value={selectedCalendar}
+			disabled={!!googleEx &&
+				googleCalendars.filter((calendar) => calendar.id === googleEx.sourceCalendarId).length < 2}
+			onchange={(e) => selectCalendar(e.currentTarget.value)}
+		>
+			{#if !googleEx && !ex}
+				{#each googleCalendars as c (`${c.id}:${c.profileId ?? 'shared'}`)}
+					<option value={googleCalendarValue(c)}
+						>Google Calendar — {c.name}{c.primary ? ' (primary)' : ''} · {c.accountEmail}</option
+					>
+				{/each}
+			{/if}
+			{#if googleEx}
+				{#each googleCalendars.filter((c) => c.id === googleEx.sourceCalendarId) as c (`${c.id}:${c.profileId ?? 'shared'}`)}
+					<option value={googleCalendarValue(c)}
+						>Google Calendar — {c.name} · {c.accountEmail}</option
+					>
+				{/each}
+			{:else}
+				{#each family.localCalendars as c (c.id)}
+					<option value={`local:${c.id}`}
+						>{c.name}{c.profileId ? ` (${family.profile(c.profileId)?.name ?? ''})` : ''}</option
+					>
+				{/each}
+			{/if}
 		</select>
+		{#if selectedGoogleCalendar}
+			<p class="type-caption sub">
+				Will save to Google Calendar: {selectedGoogleCalendar.name} · {selectedGoogleCalendar.accountEmail}
+			</p>
+		{:else if selectedLocalCalendar}
+			<p class="type-caption sub">Will save to local calendar: {selectedLocalCalendar.name}</p>
+		{/if}
+		{#if !ex && !googleEx && googleDestinationStatus === 'not-connected'}
+			<p class="type-caption sub">
+				Google Calendar isn’t connected. Connect an account in Settings to save events there.
+			</p>
+		{:else if !ex && !googleEx && googleDestinationStatus === 'no-writable'}
+			<p class="type-caption sub">
+				No writable Google calendars found. Shared calendars are view-only; a connected account must
+				own a calendar.
+			</p>
+		{/if}
 	</label>
+
+	{#if !googleEx}
+		<div class="field">
+			<span class="type-label lbl">For family members</span>
+			<div class="chips">
+				{#each family.profiles as p (p.id)}
+					<button
+						type="button"
+						class="chip"
+						class:on={profileIds.includes(p.id)}
+						style:background={profileIds.includes(p.id) ? profileTint(p.color, 45) : ''}
+						style:box-shadow={profileIds.includes(p.id)
+							? `inset 0 0 0 2px ${profileColorVar(p.color)}`
+							: ''}
+						onclick={() => toggleProfile(p.id)}>{p.avatarEmoji} {p.name}</button
+					>
+				{/each}
+			</div>
+		</div>
+	{/if}
 
 	<div class="row">
 		<label class="field grow">
@@ -180,13 +337,13 @@
 	{#if error}<p class="type-caption err">{error}</p>{/if}
 
 	<footer class="foot">
-		{#if existing}
+		{#if existing && !googleEx}
 			<button type="button" class="btn danger" onclick={del}><Trash2 size={16} /> Delete</button>
 		{:else}
 			<span></span>
 		{/if}
-		<button type="button" class="btn primary" onclick={save}
-			>{existing ? 'Save' : 'Add event'}</button
+		<button type="button" class="btn primary" disabled={saving || loadingCalendars} onclick={save}
+			>{saving ? 'Saving…' : existing || googleEx ? 'Save' : 'Add event'}</button
 		>
 	</footer>
 </div>

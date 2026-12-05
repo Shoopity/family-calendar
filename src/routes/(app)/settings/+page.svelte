@@ -7,6 +7,7 @@
 	import ProfileEditor from '$lib/components/ProfileEditor.svelte';
 	import GoogleConnect from '$lib/components/GoogleConnect.svelte';
 	import CalendarLinks from '$lib/components/CalendarLinks.svelte';
+	import CalendarBackgroundSettings from '$lib/components/CalendarBackgroundSettings.svelte';
 	import StoragePanel from '$lib/components/StoragePanel.svelte';
 	import PinPad from '$lib/components/PinPad.svelte';
 	import WifiPicker from '$lib/components/WifiPicker.svelte';
@@ -726,21 +727,29 @@
 			</div>
 		</section>
 
-		<!-- Calendars: shared/linked calendars. Each person's own Google account
-		     connects from their own card in Family above, not here — putting a
-		     second, parallel list of the same people here too is exactly the
-		     "two places" confusion this card used to cause. -->
+		<!-- Shared Google account and linked calendar sources. -->
 		<section class="card">
 			<div class="cardhead">
 				<h2 class="type-heading">Calendars</h2>
 				<p class="type-caption sub">
-					Connect each person's Google account from their own card in Family, above. Shared and
-					linked calendars live here.
+					Connect the Google account used for creating and editing events on this dashboard. Linked
+					calendars and calendars shared with that account stay view-only.
 				</p>
 			</div>
 			<CalendarLinks />
 			<div class="divider"></div>
 			<GoogleConnect />
+		</section>
+
+		<section class="card">
+			<div class="cardhead">
+				<h2 class="type-heading">Calendar background</h2>
+				<p class="type-caption sub">
+					Choose a default photo and optional photos for individual months. Uploaded photos are
+					available offline; direct image links need an internet connection.
+				</p>
+			</div>
+			<CalendarBackgroundSettings onChange={persist} />
 		</section>
 
 		<!-- Software updates -->

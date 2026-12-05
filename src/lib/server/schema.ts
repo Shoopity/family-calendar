@@ -83,11 +83,46 @@ const FeatureFlagsSchema = z
 
 const ViewPrefsSchema = z
 	.object({
-		dayStartHour: z.number().int().min(0).max(23).default(6),
-		dayEndHour: z.number().int().min(1).max(24).default(21),
+		dayStartHour: z.number().int().min(0).max(23).default(0),
+		dayEndHour: z.number().int().min(1).max(24).default(24),
 		weekStartsOn: z.union([z.literal(0), z.literal(1)]).default(1),
 		clock24h: z.boolean().default(false),
 		orientation: z.enum(['auto', 'landscape', 'portrait']).default('auto')
+	})
+	.prefault({});
+
+const CalendarBackgroundImageSchema = z.discriminatedUnion('type', [
+	z.object({
+		type: z.literal('photo'),
+		photoId: z.number().int().positive()
+	}),
+	z.object({
+		type: z.literal('url'),
+		url: z
+			.string()
+			.trim()
+			.max(2048)
+			.url()
+			.refine((value) => {
+				try {
+					const url = new URL(value);
+					return url.protocol === 'https:' && !url.username && !url.password;
+				} catch {
+					return false;
+				}
+			}, 'Image URLs must use HTTPS.')
+	})
+]);
+
+const CalendarBackgroundSchema = z
+	.object({
+		defaultImage: CalendarBackgroundImageSchema.nullable().default(null),
+		monthlyImages: z
+			.partialRecord(
+				z.enum(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']),
+				CalendarBackgroundImageSchema
+			)
+			.default({})
 	})
 	.prefault({});
 
@@ -114,16 +149,28 @@ const VestaboardSchema = z
 	})
 	.prefault({});
 
-const ScreensaverSchema = z
-	.object({
-		enabled: z.boolean().default(true),
-		// Vestaboard is now its own full-screen mode (not a screensaver style);
-		// coerce any legacy stored value back to 'clock'.
-		mode: z.enum(['clock', 'photos']).catch('clock').default('clock'),
-		idleMinutes: z.number().int().min(0).max(240).default(10),
-		vestaboard: VestaboardSchema
-	})
-	.prefault({});
+const ScreensaverSchema = z.preprocess(
+	(value) => {
+		if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+		const prefs = value as Record<string, unknown>;
+		if (prefs.views !== undefined) return value;
+		return { ...prefs, views: [prefs.mode === 'photos' ? 'photos' : 'clock'] };
+	},
+	z
+		.object({
+			enabled: z.boolean().default(true),
+			// Retained to upgrade older configs that selected one screensaver style.
+			mode: z.enum(['clock', 'photos']).catch('clock').default('clock'),
+			views: z
+				.array(z.enum(['clock', 'photos', 'board', 'calendar']))
+				.min(1)
+				.max(4)
+				.default(['clock']),
+			idleMinutes: z.number().int().min(0).max(240).default(10),
+			vestaboard: VestaboardSchema
+		})
+		.prefault({})
+);
 
 const KioskPrefsSchema = z
 	.object({
@@ -143,6 +190,7 @@ export const AppConfigSchema = z
 	.object({
 		features: FeatureFlagsSchema,
 		view: ViewPrefsSchema,
+		calendarBackground: CalendarBackgroundSchema,
 		sleep: SleepWindowSchema,
 		screensaver: ScreensaverSchema,
 		kiosk: KioskPrefsSchema,

@@ -82,8 +82,9 @@
 		<button
 			type="button"
 			class="fab"
-			class:portrait={family.orientation === 'portrait'}
+			class:actions-visible={!family.readOnly}
 			aria-label="Control from your phone"
+			title="Control from your phone"
 			onclick={() => (expanded = true)}
 		>
 			<QrCode size={22} />
@@ -163,21 +164,24 @@
 	}
 	.fab {
 		position: fixed;
-		right: var(--space-4);
-		bottom: var(--space-4);
+		right: var(--space-5);
+		bottom: calc(
+			var(--space-5) + var(--bottom-nav-clearance, 0px) + env(safe-area-inset-bottom, 0px)
+		);
 		z-index: 90;
 		display: grid;
 		place-items: center;
 		width: 52px;
 		height: 52px;
+		min-width: 44px;
+		min-height: 44px;
 		border-radius: 50%;
 		background: var(--color-surface);
 		color: var(--color-text-secondary);
 		box-shadow: var(--shadow-float);
 	}
-	/* Portrait puts the nav as a bottom bar — clear it rather than overlap. */
-	.fab.portrait {
-		bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+	.fab.actions-visible {
+		right: calc(var(--space-5) + 52px + 132px + var(--space-3) + var(--space-3) + var(--space-3));
 	}
 	.fab:active {
 		transform: translateY(1px);

@@ -42,6 +42,40 @@ export function formatRange(start: Date, end: Date, clock24h = false): string {
 	return `${partNoMeridiem(start)} ${sM} - ${partNoMeridiem(end)} ${eM}`;
 }
 
+/** Date and time labels for event detail views, including all-day ranges. */
+export function formatEventDateTime(
+	start: Date,
+	end: Date,
+	allDay: boolean,
+	clock24h = false
+): { date: string; time: string } {
+	const options: Intl.DateTimeFormatOptions = {
+		weekday: 'long',
+		year: 'numeric',
+		month: 'long',
+		day: 'numeric'
+	};
+	const dateKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+	let dateEnd = new Date(end);
+	if (
+		allDay &&
+		dateEnd.getHours() === 0 &&
+		dateEnd.getMinutes() === 0 &&
+		dateEnd.getSeconds() === 0 &&
+		dateEnd.getMilliseconds() === 0 &&
+		dateEnd > start
+	) {
+		dateEnd.setDate(dateEnd.getDate() - 1);
+	}
+	if (dateEnd < start) dateEnd = new Date(start);
+	const startLabel = start.toLocaleDateString(undefined, options);
+	const date =
+		dateKey(start) === dateKey(dateEnd)
+			? startLabel
+			: `${startLabel} – ${dateEnd.toLocaleDateString(undefined, options)}`;
+	return { date, time: allDay ? 'All day' : formatRange(start, end, clock24h) };
+}
+
 /** Hour-rail label, e.g. 9 → "9 AM", 13 → "1 PM", or "13" in 24h. */
 export function hourLabel(hour: number, clock24h = false): string {
 	if (clock24h) return String(hour);
@@ -120,6 +154,41 @@ export function sameDay(a: Date, b: Date): boolean {
 /** Fractional hour of day, e.g. 10:30 → 10.5. */
 export function fractionalHour(d: Date): number {
 	return d.getHours() + d.getMinutes() / 60;
+}
+
+/** Scroll offset that places a given hour near the vertical center, clamped to the grid. */
+export function centeredScrollTop(
+	hour: number,
+	hourHeight: number,
+	viewportHeight: number,
+	scrollHeight: number
+): number {
+	const maxScroll = Math.max(0, scrollHeight - viewportHeight);
+	return Math.max(0, Math.min(hour * hourHeight - viewportHeight / 2, maxScroll));
+}
+
+export function shouldShowTouchScreensaver({
+	now,
+	lastActivity,
+	snoozedUntil,
+	idleMinutes,
+	enabled,
+	sleepActive,
+	forceSleep
+}: {
+	now: number;
+	lastActivity: number;
+	snoozedUntil: number;
+	idleMinutes: number;
+	enabled: boolean;
+	sleepActive: boolean;
+	forceSleep: boolean;
+}): boolean {
+	if (now < snoozedUntil) return false;
+	return (
+		forceSleep ||
+		(enabled && (sleepActive || (idleMinutes > 0 && now - lastActivity > idleMinutes * 60_000)))
+	);
 }
 
 /** Whether `now` falls in the [start,end) HH:MM window (handles overnight wrap). */

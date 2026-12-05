@@ -52,7 +52,7 @@
 				const body = await r.json().catch(() => null);
 				throw new Error(body?.message || 'Could not save the credentials.');
 			}
-			msg = 'Saved. Each person can now connect their Google account.';
+			msg = 'Saved. Sign in with Google from Calendar accounts in Settings on the Raspberry Pi.';
 			clientId = '';
 			clientSecret = '';
 			onsaved?.();
@@ -68,8 +68,8 @@
 
 <div class="creds">
 	<p class="type-caption sub">
-		Paste the OAuth client for this device — a “TVs and Limited Input devices” client from the
-		Google Cloud console. Stored only on this device.
+		Paste a “Desktop app” OAuth client from the Google Cloud console. The client secret is stored
+		only on this device.
 	</p>
 	<label class="field">
 		<span class="type-label">Client ID</span>

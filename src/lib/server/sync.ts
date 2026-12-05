@@ -10,8 +10,13 @@ import {
 import { fetchIcsEvents, type IcsEvent } from './ical';
 import {
 	clearCalendarEvents,
+	clearGoogleAccount as clearGoogleAccountRepo,
+	clearUnselectedGoogleCalendarEvents,
+	ensureGoogleCalendarSelections,
 	getCalendars,
 	getOAuthToken,
+	reconcileGoogleCalendarEvents,
+	replaceGoogleAccount as replaceGoogleAccountRepo,
 	saveOAuthToken,
 	setCalendarSynced,
 	upsertCalendar,
@@ -20,6 +25,31 @@ import {
 	getAllGoogleTokens
 } from './db/repo';
 import { loadConfig } from './config';
+import type { StoredToken } from './db/repo';
+
+let googleOperationQueue: Promise<void> = Promise.resolve();
+
+export function runGoogleAccountOperation<T>(operation: () => Promise<T>): Promise<T> {
+	const result = googleOperationQueue.then(operation, operation);
+	googleOperationQueue = result.then(
+		() => {},
+		() => {}
+	);
+	return result;
+}
+
+/** Replace the connected account only after any old-account sync has finished. */
+export function replaceGoogleAccount(token: StoredToken): Promise<void> {
+	return runGoogleAccountOperation(async () => replaceGoogleAccountRepo(token));
+}
+
+export function clearGoogleAccount(): Promise<void> {
+	return runGoogleAccountOperation(async () => clearGoogleAccountRepo());
+}
+
+export function saveGoogleProfileToken(token: StoredToken): Promise<void> {
+	return runGoogleAccountOperation(async () => saveOAuthToken(token));
+}
 
 /** The window we sync events within: 2 weeks back, 6 weeks forward. */
 function syncWindow(): { min: Date; max: Date } {
@@ -32,7 +62,7 @@ function syncWindow(): { min: Date; max: Date } {
 }
 
 /** Return a valid Google access token, refreshing (and persisting) if needed. */
-async function validGoogleAccessToken(profileId?: number): Promise<string | null> {
+export async function validGoogleAccessToken(profileId?: number): Promise<string | null> {
 	const token = getOAuthToken(GOOGLE_PROVIDER, profileId);
 	if (!token) return null;
 	const now = Math.floor(Date.now() / 1000);
@@ -52,7 +82,10 @@ async function validGoogleAccessToken(profileId?: number): Promise<string | null
  * Pull Google calendars + events for a window around today into SQLite.
  * Returns the number of events synced. No-op (0) when not connected.
  */
-async function syncGoogleForProfile(profileId?: number): Promise<number> {
+async function syncGoogleForProfile(
+	profileId: number | undefined,
+	accountEmail: string | undefined
+): Promise<number> {
 	const accessToken = await validGoogleAccessToken(profileId);
 	if (!accessToken) return 0;
 
@@ -62,9 +95,18 @@ async function syncGoogleForProfile(profileId?: number): Promise<number> {
 	const profiles = cfg.profiles.map((p) => ({ id: p.id, emails: p.emails ?? [] }));
 	const sharedEmails = cfg.family.sharedEmails ?? [];
 
-	let count = 0;
 	const calendars = await listCalendars(accessToken);
+	const accountId = accountEmail ?? calendars.find((calendar) => calendar.primary)?.id;
+	if (!accountId) throw new Error('Google did not return a primary calendar for this account.');
+	const selectedCalendars = ensureGoogleCalendarSelections(accountId, calendars);
+	const unselectedIds = calendars
+		.filter((calendar) => !selectedCalendars.get(calendar.id))
+		.map((calendar) => calendar.id);
+	clearUnselectedGoogleCalendarEvents(profileId, unselectedIds);
+
+	let count = 0;
 	for (const cal of calendars) {
+		if (!selectedCalendars.get(cal.id)) continue;
 		const calId = upsertCalendar({
 			provider: GOOGLE_PROVIDER,
 			externalId: cal.id,
@@ -90,22 +132,32 @@ async function syncGoogleForProfile(profileId?: number): Promise<number> {
 			});
 			count += 1;
 		}
+		reconcileGoogleCalendarEvents(
+			calId,
+			Math.floor(timeMin.getTime() / 1000),
+			Math.floor(timeMax.getTime() / 1000),
+			events.map((event) => event.externalId)
+		);
 	}
 	return count;
 }
 
-export async function syncGoogle(): Promise<number> {
+async function syncGoogleUnqueued(): Promise<number> {
 	if (!isGoogleConfigured()) return 0;
 
 	const tokens = getAllGoogleTokens();
 	let totalCount = 0;
 
 	for (const token of tokens) {
-		const count = await syncGoogleForProfile(token.profileId);
+		const count = await syncGoogleForProfile(token.profileId, token.accountEmail);
 		totalCount += count;
 	}
 
 	return totalCount;
+}
+
+export function syncGoogle(): Promise<number> {
+	return runGoogleAccountOperation(syncGoogleUnqueued);
 }
 
 /**

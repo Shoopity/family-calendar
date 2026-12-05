@@ -325,6 +325,9 @@ class FamilyStore {
 			allDay: boolean;
 			title: string;
 			location?: string;
+			sourceCalendarId: number;
+			sourceEventId: number;
+			sourceProvider: string;
 		}>
 	) {
 		const B = FamilyStore.SYNCED_BASE;
@@ -337,7 +340,10 @@ class FamilyStore {
 				end: new Date(e.endTs * 1000),
 				allDay: e.allDay,
 				location: e.location,
-				profileIds: e.profileIds
+				profileIds: e.profileIds,
+				sourceCalendarId: e.sourceCalendarId,
+				sourceEventId: e.sourceEventId,
+				sourceProvider: e.sourceProvider
 			});
 		}
 	}

@@ -9,7 +9,7 @@ starting the next.
 | 1     | Design system + fake data + primary mockup views                                       | ✅ Done |
 | 2     | Config schema + QR/phone setup wizard + SSE live preview                               | ✅ Done |
 | 3     | Kid mode + Settings (orientation), encrypted photo upload, config/progress persistence | ✅ Done |
-| 4     | Calendar sync (Google device flow), encrypted SQLite storage, SQLite migrations        | ✅ Done |
+| 4     | Calendar sync (Google OAuth), encrypted SQLite storage, SQLite migrations              | ✅ Done |
 | 5     | Meal planning + custom lists persistence + Sites of Interest scraper                   | ✅ Done |
 | 6     | Deploy to Pi + TV read-only mode (kiosk, systemd, HDMI)                                | ✅ Done |
 | 7     | OTA update mechanism + fail-safe rollback                                              | ✅ Done |

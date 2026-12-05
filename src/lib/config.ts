@@ -55,6 +55,15 @@ export interface ViewPrefs {
 	orientation: Orientation;
 }
 
+export type CalendarBackgroundImage =
+	{ type: 'photo'; photoId: number } | { type: 'url'; url: string };
+
+export interface CalendarBackgroundPrefs {
+	defaultImage: CalendarBackgroundImage | null;
+	/** Month numbers 1–12, stored as JSON object keys. */
+	monthlyImages: Partial<Record<string, CalendarBackgroundImage>>;
+}
+
 export interface SleepWindow {
 	/** "HH:MM" 24h — screensaver/sleep mode engages. */
 	start: string;
@@ -64,6 +73,7 @@ export interface SleepWindow {
 }
 
 export type ScreensaverMode = 'clock' | 'photos';
+export type ScreensaverView = 'clock' | 'photos' | 'board' | 'calendar';
 
 /** Split-flap "Vestaboard" board settings (its own full-screen mode). */
 export interface VestaboardPrefs {
@@ -81,6 +91,9 @@ export interface VestaboardPrefs {
 
 export interface ScreensaverPrefs {
 	enabled: boolean;
+	/** Views included in the idle screensaver rotation. */
+	views: ScreensaverView[];
+	/** Legacy single-view preference, used when loading older config files. */
 	mode: ScreensaverMode;
 	/** Minutes of inactivity before the screensaver appears (0 = only in sleep window). */
 	idleMinutes: number;
@@ -105,6 +118,7 @@ export interface UpdatePrefs {
 export interface AppConfig {
 	features: FeatureFlags;
 	view: ViewPrefs;
+	calendarBackground: CalendarBackgroundPrefs;
 	sleep: SleepWindow;
 	screensaver: ScreensaverPrefs;
 	kiosk: KioskPrefs;
@@ -185,11 +199,15 @@ export const defaultConfig: AppConfig = {
 		chores: true
 	},
 	view: {
-		dayStartHour: 6,
-		dayEndHour: 21,
+		dayStartHour: 0,
+		dayEndHour: 24,
 		weekStartsOn: 1,
 		clock24h: false,
 		orientation: 'auto'
+	},
+	calendarBackground: {
+		defaultImage: null,
+		monthlyImages: {}
 	},
 	sleep: {
 		start: '21:00',
@@ -198,6 +216,7 @@ export const defaultConfig: AppConfig = {
 	},
 	screensaver: {
 		enabled: true,
+		views: ['clock'],
 		mode: 'clock',
 		idleMinutes: 10,
 		vestaboard: {

@@ -56,6 +56,10 @@ export interface FamilyEvent {
 	location?: string;
 	/** One or more profiles; multiple → a shared/split event card. */
 	profileIds: number[];
+	/** Source metadata for synced events; local/demo events leave these unset. */
+	sourceProvider?: string;
+	sourceCalendarId?: number;
+	sourceEventId?: number;
 }
 
 /** Icon keys for routine steps — resolved to SVGs in lib/icons. */

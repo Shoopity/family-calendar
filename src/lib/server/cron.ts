@@ -11,10 +11,10 @@ export function startScheduler(): void {
 	if (started) return;
 	started = true;
 
-	// Calendar sync (Google + ICS links) every 15 minutes (no-op when none).
+	// Calendar sync (Google + ICS links) every 5 minutes (no-op when none).
 	// Publishes a live-refresh afterward so an already-open display picks up
 	// newly synced events without waiting for a phone edit or a manual reload.
-	cron.schedule('*/15 * * * *', async () => {
+	cron.schedule('*/5 * * * *', async () => {
 		try {
 			await syncAll();
 			publishLive();

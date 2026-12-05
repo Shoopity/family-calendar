@@ -48,10 +48,28 @@ sudo systemctl enable --now family-calendar-kiosk
 
 - Non-sensitive settings live in `data/config.json` (written by the setup
   wizard). Everything under `data/` stays on the device and is gitignored.
-- Secrets go in `.env` (copied from `.env.example`). To enable Google Calendar
-  sync, create a **"TVs and Limited Input"** OAuth client in Google Cloud and set
-  `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET`, then restart the
-  server. Connect from **Settings → Calendar accounts**.
+- Secrets go in `.env` (copied from `.env.example`). To enable Google Calendar:
+  1. In Google Cloud, enable the Google Calendar API and create an OAuth client
+     with application type **Desktop app**.
+  2. Set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in `.env`,
+     then restart the Family Calendar service.
+  3. On the Raspberry Pi touchscreen, open **Settings → Calendar accounts** in
+     Chromium and choose **Connect a shared account**.
+  4. Sign in to your Google account in the browser that opens and approve the
+     requested Calendar access. Google returns to the Pi automatically. This
+     is a one-time sign-in; the encrypted refresh token is stored on the Pi.
+
+  Complete sign-in in a browser running on the Pi, not a phone or another
+  computer: the OAuth callback uses `http://127.0.0.1:<PORT>` on the Pi. New
+  events default to the account's primary calendar. Calendars shared with this
+  account, and iCal subscriptions, remain view-only.
+
+  For a genuinely one-time sign-in, check the OAuth consent screen's publishing
+  status. Google can expire refresh tokens after seven days while an External
+  app is in Testing with Calendar scopes; publish the consent screen (and
+  complete any verification Google requires) or use an Internal app for a
+  Google Workspace organization.
+
 - The at-rest encryption key is derived from a device secret
   (`data/device-secret`, generated on first run) + `/etc/machine-id`, so copying
   the SD card's data elsewhere yields unreadable ciphertext.

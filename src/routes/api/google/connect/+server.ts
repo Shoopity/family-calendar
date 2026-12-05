@@ -1,18 +1,27 @@
 import { error, json } from '@sveltejs/kit';
-import { startDeviceFlow } from '$lib/server/google';
+import { z } from 'zod';
+import { startGoogleAuthorization } from '$lib/server/google';
 import { logEvent } from '$lib/server/debugLog';
 import type { RequestHandler } from './$types';
 
-/** Begin the device flow for a profile — returns the code + URL to show on the Pi.
- *  Query param ?profileId=N for per-profile OAuth, or no param for shared account. */
-export const POST: RequestHandler = async ({ url }) => {
+const Query = z.object({ profileId: z.coerce.number().int().positive().optional() });
+
+/** Start Desktop-app OAuth using the Pi's local loopback callback. */
+export const POST: RequestHandler = ({ url }) => {
+	const parsed = Query.safeParse(Object.fromEntries(url.searchParams));
+	if (!parsed.success) throw error(400, 'invalid profile id');
+
+	const port = Number(process.env.PORT ?? 5173);
+	if (!Number.isInteger(port) || port < 1 || port > 65535) {
+		throw error(500, 'The Family Calendar server has an invalid PORT setting.');
+	}
+	const redirectUri = `http://127.0.0.1:${port}`;
 	try {
-		const profileId = url.searchParams.get('profileId');
-		const dc = await startDeviceFlow();
-		logEvent('google.deviceFlow.started', { profileId });
-		return json({ ...dc, profileId: profileId ? parseInt(profileId) : null });
+		const result = startGoogleAuthorization(redirectUri, parsed.data.profileId);
+		logEvent('google.oauth.started', { profileId: parsed.data.profileId ?? null });
+		return json({ authorizationUrl: result.authorizationUrl });
 	} catch (e) {
-		logEvent('google.deviceFlow.failed', {
+		logEvent('google.oauth.startFailed', {
 			detail: e instanceof Error ? e.message : String(e)
 		});
 		throw error(400, e instanceof Error ? e.message : 'could not start Google sign-in');

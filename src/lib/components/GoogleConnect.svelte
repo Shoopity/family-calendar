@@ -1,13 +1,6 @@
 <script lang="ts">
-	/**
-	 * One Google account for the whole household rather than any one person —
-	 * for a family/shared calendar nobody individually owns. Per-person
-	 * accounts are a separate thing entirely (GoogleCalendarConnect, on each
-	 * person's own card under Family) and never shown here: mixing the two
-	 * into one status list is what made an orphaned per-profile connection
-	 * once read as a second, confusing "place" for Google accounts instead of
-	 * what it actually was.
-	 */
+	import { page } from '$app/state';
+	/** The dashboard's active Google account; switching replaces its cached Google calendars. */
 	import { RefreshCw, Link2, Link2Off } from 'lucide-svelte';
 	import GoogleCredentialsForm from './GoogleCredentialsForm.svelte';
 
@@ -15,64 +8,101 @@
 		configured: boolean;
 		connected: boolean;
 		account: string | null;
+		allConnections?: Array<{ profileId: number | null; accountEmail: string | null }>;
+	};
+	type GoogleCalendarOption = {
+		id: number;
+		googleId: string;
+		name: string;
+		primary: boolean;
+		selected: boolean;
+		writable: boolean;
+	};
+	type CalendarSelectionGroup = {
+		profileId: number | null;
+		accountEmail: string | null;
+		calendars: GoogleCalendarOption[];
 	};
 
 	let status = $state<Status | null>(null);
-	let userCode = $state<string | null>(null);
-	let verificationUrl = $state<string | null>(null);
-	let polling = $state(false);
+	let calendarSelectionGroups = $state<CalendarSelectionGroup[]>([]);
+	let connecting = $state(false);
+	let loadingCalendars = $state(false);
+	let savingSelections = $state(false);
 	let message = $state('');
 	let syncing = $state(false);
+	let selectionSaveQueue: Promise<void> = Promise.resolve();
+	let pendingSelectionSaves = 0;
 	// Credentials can be present but wrong, so this has to be reachable when
 	// configured — not only when nothing is set at all.
 	let showCreds = $state(false);
 
 	async function loadStatus() {
-		const res = await fetch('/api/google/status');
-		if (res.ok) status = await res.json();
+		try {
+			const res = await fetch('/api/google/status');
+			if (!res.ok) throw new Error('Could not load Google account status.');
+			const loadedStatus = (await res.json()) as Status;
+			status = loadedStatus;
+			const connections =
+				loadedStatus.allConnections ??
+				(loadedStatus.connected ? [{ profileId: null, accountEmail: loadedStatus.account }] : []);
+			loadingCalendars = connections.length > 0;
+			const groups = await Promise.all(
+				connections.map(async (connection) => {
+					const query = connection.profileId === null ? '' : `?profileId=${connection.profileId}`;
+					const calendarsRes = await fetch(`/api/google/calendars${query}`);
+					if (!calendarsRes.ok) {
+						const result = await calendarsRes.json().catch(() => ({}));
+						throw new Error(result.message ?? 'Could not load the connected Google account.');
+					}
+					const result = await calendarsRes.json();
+					return {
+						profileId: connection.profileId,
+						accountEmail: result.accountEmail ?? connection.accountEmail,
+						calendars: result.calendars ?? []
+					};
+				})
+			);
+			calendarSelectionGroups = groups;
+			if (loadedStatus.connected) {
+				loadedStatus.account =
+					groups.find((group) => group.profileId === null)?.accountEmail ?? loadedStatus.account;
+				status = loadedStatus;
+			}
+		} catch (e) {
+			message = e instanceof Error ? e.message : 'Could not load Google account status.';
+			calendarSelectionGroups = [];
+		} finally {
+			loadingCalendars = false;
+		}
 	}
-	let pollTimer: ReturnType<typeof setTimeout>;
 	$effect(() => {
 		loadStatus();
-		return () => clearTimeout(pollTimer);
+	});
+	$effect(() => {
+		if (page.url.searchParams.get('googleConnected') === '1') {
+			message = 'Google Calendar connected successfully.';
+		} else if (page.url.searchParams.get('googleError') === 'denied') {
+			message = 'Google sign-in was cancelled. Try again when you are ready.';
+		}
 	});
 
 	async function connect() {
 		message = '';
-		const res = await fetch('/api/google/connect', { method: 'POST' });
-		if (!res.ok) {
-			message = (await res.json().catch(() => ({})))?.message ?? 'Could not start sign-in.';
-			return;
+		connecting = true;
+		try {
+			const res = await fetch('/api/google/connect', { method: 'POST' });
+			if (!res.ok) {
+				message = (await res.json().catch(() => ({})))?.message ?? 'Could not start sign-in.';
+				connecting = false;
+				return;
+			}
+			const { authorizationUrl } = await res.json();
+			window.location.assign(authorizationUrl);
+		} catch (e) {
+			message = e instanceof Error ? e.message : 'Could not start Google sign-in.';
+			connecting = false;
 		}
-		const dc = await res.json();
-		userCode = dc.userCode;
-		verificationUrl = dc.verificationUrl;
-		polling = true;
-		poll(dc.deviceCode, (dc.interval ?? 5) * 1000);
-	}
-
-	async function poll(deviceCode: string, intervalMs: number) {
-		const res = await fetch('/api/google/poll', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ deviceCode })
-		});
-		const r = await res.json().catch(() => ({ status: 'expired' }));
-		if (r.status === 'granted') {
-			polling = false;
-			userCode = null;
-			message = `Connected! Synced ${r.synced ?? 0} events.`;
-			await loadStatus();
-			return;
-		}
-		if (r.status === 'denied' || r.status === 'expired') {
-			polling = false;
-			userCode = null;
-			message = 'Sign-in was not completed. Try again.';
-			return;
-		}
-		const next = r.status === 'slow_down' ? intervalMs + 5000 : intervalMs;
-		pollTimer = setTimeout(() => poll(deviceCode, next), next);
 	}
 
 	async function syncNow() {
@@ -87,15 +117,57 @@
 		}
 	}
 
-	async function disconnect() {
-		await fetch('/api/google/disconnect', { method: 'POST' });
+	function saveCalendarSelection(
+		group: CalendarSelectionGroup,
+		calendar: GoogleCalendarOption,
+		previousSelection: boolean
+	) {
+		const selectedCalendarIds = group.calendars
+			.filter((calendar) => calendar.selected)
+			.map((calendar) => calendar.googleId);
+		pendingSelectionSaves++;
+		savingSelections = true;
 		message = '';
-		await loadStatus();
+		const save = selectionSaveQueue.then(async () => {
+			const res = await fetch('/api/google/calendars', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ selectedCalendarIds, profileId: group.profileId })
+			});
+			if (!res.ok) {
+				const result = await res.json().catch(() => ({}));
+				throw new Error(result.message ?? 'Could not save calendar choices.');
+			}
+			message = 'Calendar choices saved. Hidden events were removed from the dashboard.';
+		});
+		selectionSaveQueue = save
+			.catch((e: unknown) => {
+				calendar.selected = previousSelection;
+				message = e instanceof Error ? e.message : 'Could not save calendar choices.';
+			})
+			.finally(() => {
+				pendingSelectionSaves--;
+				savingSelections = pendingSelectionSaves > 0;
+			});
+	}
+
+	async function disconnect() {
+		message = '';
+		try {
+			const res = await fetch('/api/google/disconnect', { method: 'POST' });
+			if (!res.ok) {
+				const result = await res.json().catch(() => ({}));
+				throw new Error(result.message ?? 'Could not disconnect Google Calendar.');
+			}
+			await loadStatus();
+		} catch (e) {
+			message = e instanceof Error ? e.message : 'Could not disconnect Google Calendar.';
+		}
 	}
 </script>
 
 <div class="gc">
-	<p class="type-label head"><Link2 size={16} /> Shared account</p>
+	<p class="type-label head"><Link2 size={16} /> Connected Google account</p>
 
 	{#if !status}
 		<p class="type-body sub">Checking…</p>
@@ -107,32 +179,74 @@
 	{:else if status?.connected}
 		<div class="connected">
 			<span class="badge ok"
-				><Link2 size={16} /> Shared account connected{status.account
-					? ` · ${status.account}`
-					: ''}</span
+				><Link2 size={16} /> {status.account ?? 'Google account connected'}</span
 			>
 			<div class="actions">
-				<button type="button" class="btn" disabled={syncing} onclick={syncNow}>
-					<RefreshCw size={16} />
-					{syncing ? 'Syncing…' : 'Sync now'}
+				<button type="button" class="btn primary" disabled={connecting} onclick={connect}>
+					<Link2 size={16} />
+					{connecting ? 'Opening Google…' : 'Switch account'}
 				</button>
 				<button type="button" class="btn ghost" onclick={disconnect}>
 					<Link2Off size={16} /> Disconnect
 				</button>
 			</div>
 		</div>
-	{:else if polling && userCode}
-		<div class="pairing">
-			<p class="type-body">
-				On another device, go to <strong>{verificationUrl}</strong> and enter:
-			</p>
-			<div class="code">{userCode}</div>
-			<p class="type-caption sub">Waiting for you to approve…</p>
-		</div>
 	{:else if status?.configured}
-		<button type="button" class="btn primary" onclick={connect}
-			><Link2 size={16} /> Connect a shared account</button
-		>
+		<div class="connect-prompt">
+			<p class="type-caption sub">
+				Sign in once in the Raspberry Pi's browser; Google returns here after approval.
+			</p>
+			<button type="button" class="btn primary" disabled={connecting} onclick={connect}>
+				<Link2 size={16} />
+				{connecting ? 'Opening Google…' : 'Connect a shared account'}
+			</button>
+		</div>
+	{/if}
+
+	{#if status?.allConnections?.length}
+		<div class="sync-action">
+			<button type="button" class="btn" disabled={syncing} onclick={syncNow}>
+				<RefreshCw size={16} />
+				{syncing ? 'Syncing…' : 'Sync now'}
+			</button>
+		</div>
+	{/if}
+
+	{#if loadingCalendars}
+		<p class="type-caption sub">Loading connected Google calendars…</p>
+	{:else if calendarSelectionGroups.length > 0}
+		{#each calendarSelectionGroups as group (group.profileId ?? 'shared')}
+			<div class="calendar-selection">
+				<h3 class="type-label">
+					Calendars to show{#if calendarSelectionGroups.length > 1 || group.profileId !== null}
+						<span class="account-label">
+							— {group.accountEmail ?? `Profile ${group.profileId}`}</span
+						>
+					{/if}
+				</h3>
+				{#if group.calendars.length === 0}
+					<p class="type-caption sub">No calendars are available for this account.</p>
+				{:else}
+					<div class="calendar-list">
+						{#each group.calendars as calendar (calendar.googleId)}
+							<label class="calendar-option">
+								<input
+									type="checkbox"
+									checked={calendar.selected}
+									disabled={savingSelections}
+									onchange={(e) => {
+										const previousSelection = calendar.selected;
+										calendar.selected = e.currentTarget.checked;
+										saveCalendarSelection(group, calendar, previousSelection);
+									}}
+								/>
+								<span>{calendar.name}{calendar.primary ? ' (primary)' : ''}</span>
+							</label>
+						{/each}
+					</div>
+				{/if}
+			</div>
+		{/each}
 	{/if}
 
 	{#if message}<p class="type-caption msg">{message}</p>{/if}
@@ -186,6 +300,34 @@
 		gap: var(--space-3);
 		flex-wrap: wrap;
 	}
+	.calendar-selection {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.calendar-selection h3 {
+		color: var(--color-text-primary);
+	}
+	.account-label {
+		color: var(--color-text-secondary);
+		font-weight: var(--weight-regular);
+	}
+	.calendar-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.calendar-option {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		color: var(--color-text-primary);
+	}
+	.calendar-option input {
+		width: 18px;
+		height: 18px;
+		accent-color: var(--color-text-primary);
+	}
 	.badge {
 		display: inline-flex;
 		align-items: center;
@@ -198,6 +340,9 @@
 	.actions {
 		display: flex;
 		gap: var(--space-2);
+	}
+	.sync-action {
+		display: flex;
 	}
 	.btn {
 		display: inline-flex;
@@ -221,20 +366,11 @@
 	.btn:disabled {
 		opacity: 0.5;
 	}
-	.pairing {
+	.connect-prompt {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-2);
 		align-items: flex-start;
-	}
-	.code {
-		font-family: ui-monospace, monospace;
-		font-size: var(--text-3xl);
-		font-weight: var(--weight-bold);
-		letter-spacing: 0.1em;
-		padding: 8px 16px;
-		border-radius: var(--radius-md);
-		background: var(--color-surface-elevated);
 	}
 	.msg {
 		color: var(--color-text-secondary);
