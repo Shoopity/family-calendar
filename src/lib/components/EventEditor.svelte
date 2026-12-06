@@ -24,6 +24,7 @@
 		name: string;
 		primary: boolean;
 		writable: boolean;
+		selected: boolean;
 		profileId: number | null;
 		accountEmail: string;
 	}
@@ -55,7 +56,9 @@
 	let endTime = $state(hhmm(initEnd));
 	let allDay = $state(ex?.allDay ?? false);
 	let location = $state(ex?.location ?? '');
-	let profileIds = $state<number[]>(ex?.profileIds ? [...ex.profileIds] : []);
+	let profileIds = $state<number[]>(
+		ex?.profileIds ? [...ex.profileIds] : (googleEx?.profileIds ?? [])
+	);
 	let selectedCalendar = $state(
 		googleEx?.sourceCalendarId
 			? `google:${googleEx.sourceCalendarId}`
@@ -72,7 +75,9 @@
 
 	onMount(async () => {
 		try {
-			const res = await fetch('/api/google/calendars?allAccounts=1');
+			const res = await fetch('/api/google/calendars?allAccounts=1', {
+				signal: AbortSignal.timeout(12_000)
+			});
 			const result = await res.json();
 			if (!res.ok) throw new Error(result.message ?? 'Could not load Google calendars.');
 			googleCalendars = (result.calendars ?? []).filter(
@@ -111,6 +116,9 @@
 
 	const selectedGoogleCalendar = $derived(
 		googleCalendars.find((calendar) => selectedCalendar === googleCalendarValue(calendar))
+	);
+	const selectedGoogleCalendarHidden = $derived(
+		selectedGoogleCalendar !== undefined && !selectedGoogleCalendar.selected
 	);
 	const selectedLocalCalendar = $derived(
 		family.localCalendars.find((calendar) => selectedCalendar === `local:${calendar.id}`)
@@ -153,6 +161,11 @@
 			if (selectedCalendar.startsWith('google:')) {
 				if (!selectedGoogleCalendar) {
 					throw new Error('Choose a connected Google calendar that you own.');
+				}
+				if (selectedGoogleCalendarHidden) {
+					throw new Error(
+						'This calendar is hidden under Calendars to show. Enable it in Settings before saving.'
+					);
 				}
 				const response = await fetch('/api/google/events', {
 					method: 'POST',
@@ -262,6 +275,11 @@
 			<p class="type-caption sub">
 				Will save to Google Calendar: {selectedGoogleCalendar.name} · {selectedGoogleCalendar.accountEmail}
 			</p>
+			{#if selectedGoogleCalendarHidden}
+				<p class="type-caption err">
+					This calendar is hidden under Calendars to show. Enable it in Settings before saving.
+				</p>
+			{/if}
 		{:else if selectedLocalCalendar}
 			<p class="type-caption sub">Will save to local calendar: {selectedLocalCalendar.name}</p>
 		{/if}
@@ -342,8 +360,11 @@
 		{:else}
 			<span></span>
 		{/if}
-		<button type="button" class="btn primary" disabled={saving || loadingCalendars} onclick={save}
-			>{saving ? 'Saving…' : existing || googleEx ? 'Save' : 'Add event'}</button
+		<button
+			type="button"
+			class="btn primary"
+			disabled={saving || loadingCalendars || selectedGoogleCalendarHidden}
+			onclick={save}>{saving ? 'Saving…' : existing || googleEx ? 'Save' : 'Add event'}</button
 		>
 	</footer>
 </div>

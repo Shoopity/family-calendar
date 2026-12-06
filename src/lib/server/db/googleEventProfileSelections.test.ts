@@ -14,7 +14,7 @@ vi.mock('../crypto', () => ({
 	decrypt: (value: Buffer) => value
 }));
 
-import { getEventsInRange, setEventProfileSelection } from './repo';
+import { getEventsInRange, setEventProfileSelection, upsertEvent } from './repo';
 
 let db: Database.Database;
 
@@ -39,7 +39,9 @@ describe('Google event profile selections', () => {
 				title TEXT,
 				description_encrypted BLOB,
 				location TEXT,
-				profile_ids_json TEXT NOT NULL
+				profile_ids_json TEXT NOT NULL,
+				updated_at INTEGER NOT NULL,
+				UNIQUE (calendar_id, external_id)
 			);
 			CREATE TABLE event_overrides (
 				calendar_id INTEGER NOT NULL,
@@ -60,7 +62,7 @@ describe('Google event profile selections', () => {
 				PRIMARY KEY (calendar_id, external_id)
 			);
 			INSERT INTO calendars VALUES (1, 'google', 'Family', NULL, 1);
-			INSERT INTO events VALUES (1, 1, 'event-1', 100, 200, 0, 'Practice', NULL, NULL, '[1]');
+			INSERT INTO events VALUES (1, 1, 'event-1', 100, 200, 0, 'Practice', NULL, NULL, '[1]', 1);
 		`);
 		mocks.getDb.mockReturnValue(db);
 	});
@@ -77,5 +79,26 @@ describe('Google event profile selections', () => {
 
 		setEventProfileSelection(1, 'event-1', []);
 		expect(getEventsInRange(0, 300)[0].profileIds).toEqual([]);
+	});
+
+	it('updates one cached Google event while preserving its local profile tags', () => {
+		setEventProfileSelection(1, 'event-1', [2]);
+
+		upsertEvent({
+			calendarId: 1,
+			externalId: 'event-1',
+			startTs: 150,
+			endTs: 250,
+			allDay: false,
+			title: 'Updated practice',
+			profileIds: [3]
+		});
+
+		expect(db.prepare('SELECT COUNT(*) AS count FROM events').get()).toEqual({ count: 1 });
+		expect(getEventsInRange(0, 300)[0]).toMatchObject({
+			title: 'Updated practice',
+			startTs: 150,
+			profileIds: [2]
+		});
 	});
 });

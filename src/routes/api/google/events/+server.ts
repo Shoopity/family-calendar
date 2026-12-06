@@ -1,12 +1,23 @@
 import { error, json } from '@sveltejs/kit';
 import { z } from 'zod';
-import { insertEvent, listCalendars, updateEvent } from '$lib/server/google';
+import {
+	insertEvent,
+	isGoogleAuthorizationError,
+	listCalendars,
+	updateEvent
+} from '$lib/server/google';
 import {
 	getCalendarById,
 	getEventCalendarExternalId,
-	setEventProfileSelection
+	setEventProfileSelection,
+	upsertEvent
 } from '$lib/server/db/repo';
-import { runGoogleAccountOperation, validGoogleAccessToken, syncGoogle } from '$lib/server/sync';
+import {
+	markGoogleReconnectProfile,
+	runGoogleAccountOperation,
+	validGoogleAccessToken,
+	syncGoogle
+} from '$lib/server/sync';
 import { publishLive } from '$lib/server/live';
 import { logEvent } from '$lib/server/debugLog';
 import type { RequestHandler } from './$types';
@@ -60,7 +71,19 @@ export const POST: RequestHandler = async ({ request }) => {
 
 		const profileId =
 			input.profileId === undefined ? calendarProfileId : (input.profileId ?? undefined);
-		const accessToken = await validGoogleAccessToken(profileId);
+		let accessToken: string | null;
+		try {
+			accessToken = await validGoogleAccessToken(profileId);
+		} catch (e) {
+			if (isGoogleAuthorizationError(e)) {
+				markGoogleReconnectProfile(profileId);
+				throw error(
+					401,
+					'Google authorization expired. Reconnect Google Calendar for this profile.'
+				);
+			}
+			throw error(502, e instanceof Error ? e.message : 'Could not refresh Google authorization.');
+		}
 		if (!accessToken) {
 			throw error(
 				401,
@@ -76,6 +99,13 @@ export const POST: RequestHandler = async ({ request }) => {
 				(calendar) => calendar.accessRole === 'owner'
 			);
 		} catch (e) {
+			if (isGoogleAuthorizationError(e)) {
+				markGoogleReconnectProfile(profileId);
+				throw error(
+					401,
+					'Google authorization expired. Reconnect Google Calendar for this profile.'
+				);
+			}
 			throw error(
 				502,
 				e instanceof Error ? e.message : 'Could not verify Google Calendar ownership.'
@@ -95,16 +125,38 @@ export const POST: RequestHandler = async ({ request }) => {
 			allDay: input.allDay,
 			location: input.location || undefined
 		};
+		let savedEvent;
 		try {
 			if (externalEventId) {
-				await updateEvent(accessToken, externalCalendarId, externalEventId, event);
+				savedEvent = await updateEvent(accessToken, externalCalendarId, externalEventId, event);
 			} else {
-				const created = await insertEvent(accessToken, externalCalendarId, event);
-				if (eventProfileRef) eventProfileRef.externalId = created.id;
+				savedEvent = await insertEvent(accessToken, externalCalendarId, event);
+				if (eventProfileRef) eventProfileRef.externalId = savedEvent.externalId;
 			}
 		} catch (e) {
+			if (isGoogleAuthorizationError(e)) {
+				markGoogleReconnectProfile(profileId);
+				throw error(
+					401,
+					'Google authorization expired. Reconnect Google Calendar for this profile.'
+				);
+			}
 			throw error(502, e instanceof Error ? e.message : 'Google Calendar rejected the save.');
 		}
+		if (!eventProfileRef?.externalId || !savedEvent.externalId) {
+			throw error(502, 'Google Calendar saved the event but did not return its event ID.');
+		}
+		upsertEvent({
+			calendarId: eventProfileRef.calendarId,
+			externalId: savedEvent.externalId,
+			startTs: savedEvent.startTs,
+			endTs: savedEvent.endTs,
+			allDay: savedEvent.allDay,
+			title: savedEvent.title,
+			description: savedEvent.description,
+			location: savedEvent.location,
+			profileIds: input.profileIds ?? (calendarProfileId ? [calendarProfileId] : [])
+		});
 		if (input.profileIds !== undefined && eventProfileRef?.externalId) {
 			setEventProfileSelection(
 				eventProfileRef.calendarId,
@@ -114,13 +166,13 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 	});
 
-	try {
-		await syncGoogle();
-	} catch (e) {
-		logEvent('google.events.postSaveSyncFailed', {
-			detail: e instanceof Error ? e.message : String(e)
-		});
-	}
 	publishLive();
+	void syncGoogle()
+		.then(() => publishLive())
+		.catch((e) => {
+			logEvent('google.events.postSaveSyncFailed', {
+				errorType: e instanceof Error ? e.name : 'unknown'
+			});
+		});
 	return json({ ok: true });
 };

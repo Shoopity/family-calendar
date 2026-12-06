@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_REQUEST_TIMEOUT_MS = 8_000;
 export const GOOGLE_SCOPES = [
 	'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
 	'https://www.googleapis.com/auth/calendar.events.owned',
@@ -11,6 +12,51 @@ export const GOOGLE_SCOPES = [
 ] as const;
 
 export const GOOGLE_PROVIDER = 'google';
+
+export class GoogleRequestError extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+		readonly code?: string
+	) {
+		super(message);
+		this.name = 'GoogleRequestError';
+	}
+}
+
+export function isGoogleAuthorizationError(error: unknown): boolean {
+	const code = error instanceof GoogleRequestError ? error.code?.toLowerCase() : undefined;
+	return (
+		error instanceof GoogleRequestError &&
+		(error.status === 401 ||
+			code === 'invalid_grant' ||
+			code === 'unauthenticated' ||
+			code === 'invalid_token')
+	);
+}
+
+async function googleRequest<T>(
+	input: RequestInfo | URL,
+	init: RequestInit,
+	handleResponse: (response: Response) => Promise<T>
+): Promise<T> {
+	const controller = new AbortController();
+	const timeout = setTimeout(() => controller.abort(), GOOGLE_REQUEST_TIMEOUT_MS);
+	try {
+		const response = await fetch(input, { ...init, signal: controller.signal });
+		return await handleResponse(response);
+	} catch (e) {
+		if (controller.signal.aborted) {
+			throw new Error(
+				`Google request timed out after ${GOOGLE_REQUEST_TIMEOUT_MS / 1000} seconds.`,
+				{ cause: e }
+			);
+		}
+		throw e;
+	} finally {
+		clearTimeout(timeout);
+	}
+}
 
 function creds(): { clientId: string; clientSecret: string } {
 	const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
@@ -85,19 +131,24 @@ export function startGoogleAuthorization(
 /**
  * Google explains OAuth failures in the response body, not the status line.
  */
-async function googleError(res: Response, what: string): Promise<Error> {
+async function googleError(res: Response, what: string): Promise<GoogleRequestError> {
 	const raw = await res.text().catch(() => '');
 	let detail = raw.slice(0, 300);
+	let code = '';
 	try {
 		const j = JSON.parse(raw);
 		const nested = typeof j.error === 'object' && j.error !== null ? j.error : null;
-		const code = nested?.status ?? nested?.code ?? (typeof j.error === 'string' ? j.error : '');
+		code = nested?.status ?? nested?.code ?? (typeof j.error === 'string' ? j.error : '');
 		const desc = nested?.message ?? j.error_description ?? '';
 		if (code || desc) detail = [code, desc].filter(Boolean).join(': ');
 	} catch {
 		/* not JSON — keep the truncated raw body */
 	}
-	return new Error(`${what} failed: ${res.status}${detail ? ` (${detail})` : ''}`);
+	return new GoogleRequestError(
+		`${what} failed: ${res.status}${detail ? ` (${detail})` : ''}`,
+		res.status,
+		code
+	);
 }
 
 export interface GoogleTokenResponse {
@@ -117,25 +168,31 @@ export async function completeGoogleAuthorization(
 	if (!pending) throw new Error('Google sign-in expired or state was already used. Try again.');
 	pendingAuthorizations.delete(state);
 	const { clientId, clientSecret } = creds();
-	const res = await fetch(TOKEN_URL, {
-		method: 'POST',
-		headers: { 'content-type': 'application/x-www-form-urlencoded' },
-		body: new URLSearchParams({
-			client_id: clientId,
-			client_secret: clientSecret,
-			code,
-			code_verifier: pending.verifier,
-			redirect_uri: pending.redirectUri,
-			grant_type: 'authorization_code'
-		})
-	});
-	if (!res.ok) throw await googleError(res, 'authorization-code exchange');
-	const j = await res.json();
-	if (!j.refresh_token) {
-		throw new Error(
-			'Google did not return an offline refresh token. Disconnect the app in Google Account settings and try again.'
-		);
-	}
+	const j = await googleRequest(
+		TOKEN_URL,
+		{
+			method: 'POST',
+			headers: { 'content-type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({
+				client_id: clientId,
+				client_secret: clientSecret,
+				code,
+				code_verifier: pending.verifier,
+				redirect_uri: pending.redirectUri,
+				grant_type: 'authorization_code'
+			})
+		},
+		async (res) => {
+			if (!res.ok) throw await googleError(res, 'authorization-code exchange');
+			const response = await res.json();
+			if (!response.refresh_token) {
+				throw new Error(
+					'Google did not return an offline refresh token. Disconnect the app in Google Account settings and try again.'
+				);
+			}
+			return response;
+		}
+	);
 	return {
 		token: {
 			refreshToken: j.refresh_token,
@@ -152,19 +209,24 @@ export async function refreshAccessToken(
 	refreshToken: string
 ): Promise<{ accessToken: string; expiresIn: number }> {
 	const { clientId, clientSecret } = creds();
-	const res = await fetch(TOKEN_URL, {
-		method: 'POST',
-		headers: { 'content-type': 'application/x-www-form-urlencoded' },
-		body: new URLSearchParams({
-			client_id: clientId,
-			client_secret: clientSecret,
-			refresh_token: refreshToken,
-			grant_type: 'refresh_token'
-		})
-	});
-	if (!res.ok) throw await googleError(res, 'token refresh');
-	const j = await res.json();
-	return { accessToken: j.access_token, expiresIn: j.expires_in };
+	return googleRequest(
+		TOKEN_URL,
+		{
+			method: 'POST',
+			headers: { 'content-type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({
+				client_id: clientId,
+				client_secret: clientSecret,
+				refresh_token: refreshToken,
+				grant_type: 'refresh_token'
+			})
+		},
+		async (res) => {
+			if (!res.ok) throw await googleError(res, 'token refresh');
+			const j = await res.json();
+			return { accessToken: j.access_token, expiresIn: j.expires_in };
+		}
+	);
 }
 
 export interface GoogleCalendarListEntry {
@@ -176,18 +238,21 @@ export interface GoogleCalendarListEntry {
 }
 
 export async function listCalendars(accessToken: string): Promise<GoogleCalendarListEntry[]> {
-	const res = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList', {
-		headers: { authorization: `Bearer ${accessToken}` }
-	});
-	if (!res.ok) throw await googleError(res, 'calendarList');
-	const j = await res.json();
-	return (j.items ?? []).map((c: Record<string, unknown>) => ({
-		id: c.id as string,
-		summary: (c.summaryOverride as string) ?? (c.summary as string),
-		backgroundColor: c.backgroundColor as string | undefined,
-		primary: c.primary as boolean | undefined,
-		accessRole: c.accessRole as GoogleCalendarListEntry['accessRole']
-	}));
+	return googleRequest(
+		'https://www.googleapis.com/calendar/v3/users/me/calendarList',
+		{ headers: { authorization: `Bearer ${accessToken}` } },
+		async (res) => {
+			if (!res.ok) throw await googleError(res, 'calendarList');
+			const j = await res.json();
+			return (j.items ?? []).map((c: Record<string, unknown>) => ({
+				id: c.id as string,
+				summary: (c.summaryOverride as string) ?? (c.summary as string),
+				backgroundColor: c.backgroundColor as string | undefined,
+				primary: c.primary as boolean | undefined,
+				accessRole: c.accessRole as GoogleCalendarListEntry['accessRole']
+			}));
+		}
+	);
 }
 
 export interface GoogleEventInput {
@@ -234,19 +299,24 @@ export async function insertEvent(
 	accessToken: string,
 	calendarId: string,
 	event: GoogleEventInput
-): Promise<{ id: string }> {
+): Promise<GoogleEvent> {
 	const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`;
-	const res = await fetch(url, {
-		method: 'POST',
-		headers: {
-			authorization: `Bearer ${accessToken}`,
-			'content-type': 'application/json'
+	return googleRequest(
+		url,
+		{
+			method: 'POST',
+			headers: {
+				authorization: `Bearer ${accessToken}`,
+				'content-type': 'application/json'
+			},
+			body: JSON.stringify(googleEventBody(event))
 		},
-		body: JSON.stringify(googleEventBody(event))
-	});
-	if (!res.ok) throw await googleError(res, 'events.insert');
-	const result = await res.json();
-	return { id: result.id };
+		async (res) => {
+			if (!res.ok) throw await googleError(res, 'events.insert');
+			const result = await res.json();
+			return googleEventFromResponse(result, event);
+		}
+	);
 }
 
 /** Update an existing event on a calendar the account owns. */
@@ -255,17 +325,24 @@ export async function updateEvent(
 	calendarId: string,
 	eventId: string,
 	event: GoogleEventInput
-): Promise<void> {
+): Promise<GoogleEvent> {
 	const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`;
-	const res = await fetch(url, {
-		method: 'PATCH',
-		headers: {
-			authorization: `Bearer ${accessToken}`,
-			'content-type': 'application/json'
+	return googleRequest(
+		url,
+		{
+			method: 'PATCH',
+			headers: {
+				authorization: `Bearer ${accessToken}`,
+				'content-type': 'application/json'
+			},
+			body: JSON.stringify(googleEventBody(event))
 		},
-		body: JSON.stringify(googleEventBody(event))
-	});
-	if (!res.ok) throw await googleError(res, 'events.patch');
+		async (res) => {
+			if (!res.ok) throw await googleError(res, 'events.patch');
+			const result = res.status === 204 ? {} : await res.json();
+			return googleEventFromResponse(result, event, eventId);
+		}
+	);
 }
 
 export interface GoogleEvent {
@@ -279,6 +356,45 @@ export interface GoogleEvent {
 	/** ATTENDEE addresses (lowercased), for tagging by who's actually
 	 *  invited rather than the organizer or a name match in the title. */
 	attendees: string[];
+}
+
+function googleEventFromResponse(
+	event: Record<string, unknown>,
+	fallback: GoogleEventInput,
+	fallbackId?: string
+): GoogleEvent {
+	const start = event.start as { date?: string; dateTime?: string } | undefined;
+	const end = event.end as { date?: string; dateTime?: string } | undefined;
+	const allDay = start?.date !== undefined;
+	const startDate = start?.date ?? start?.dateTime;
+	const endDate = end?.date ?? end?.dateTime;
+	const startMs = startDate
+		? allDay
+			? googleDateToLocalMs(startDate)
+			: new Date(startDate).getTime()
+		: fallback.startTs * 1000;
+	const endMs = endDate
+		? allDay
+			? googleDateToLocalMs(endDate) - 1000
+			: new Date(endDate).getTime()
+		: fallback.endTs * 1000;
+	const attendees = [
+		...new Set(
+			((event.attendees as { email?: string }[] | undefined) ?? [])
+				.map((attendee) => attendee.email?.trim().toLowerCase())
+				.filter((value): value is string => !!value)
+		)
+	];
+	return {
+		externalId: (event.id as string | undefined) ?? fallbackId ?? '',
+		startTs: Math.floor(startMs / 1000),
+		endTs: Math.floor(endMs / 1000),
+		allDay: startDate ? allDay : fallback.allDay,
+		title: (event.summary as string | undefined) ?? fallback.title,
+		description: event.description as string | undefined,
+		location: (event.location as string | undefined) ?? fallback.location,
+		attendees
+	};
 }
 
 /** Fetch events for a calendar within a time window (RFC3339). */
@@ -301,43 +417,26 @@ export async function listEvents(
 	do {
 		const pageUrl = new URL(url);
 		if (pageToken) pageUrl.searchParams.set('pageToken', pageToken);
-		const res = await fetch(pageUrl, { headers: { authorization: `Bearer ${accessToken}` } });
-		if (!res.ok) throw await googleError(res, 'events.list');
-		const page = await res.json();
+		const page = await googleRequest(
+			pageUrl,
+			{ headers: { authorization: `Bearer ${accessToken}` } },
+			async (res) => {
+				if (!res.ok) throw await googleError(res, 'events.list');
+				return res.json();
+			}
+		);
 		items.push(...(page.items ?? []));
 		pageToken = page.nextPageToken;
 	} while (pageToken);
 
 	return items
-		.filter((e) => e.status !== 'cancelled')
-		.map((e: Record<string, unknown>) => {
-			const start = e.start as { date?: string; dateTime?: string };
-			const end = e.end as { date?: string; dateTime?: string };
-			const allDay = !!start.date;
-			const startStr = start.date ?? start.dateTime!;
-			const endStr = end.date ?? end.dateTime!;
-			// Google's all-day `end.date`, like ICS's DTEND, is exclusive (the
-			// day after the event's own last day) — subtract a second so it
-			// matches the inclusive convention everything downstream expects
-			// (see ical.ts's allDayInclusiveEnd for the full explanation).
-			const startMs = allDay ? googleDateToLocalMs(startStr) : new Date(startStr).getTime();
-			const endMs = allDay ? googleDateToLocalMs(endStr) - 1000 : new Date(endStr).getTime();
-			const attendees = [
-				...new Set(
-					((e.attendees as { email?: string }[] | undefined) ?? [])
-						.map((a) => a.email?.trim().toLowerCase())
-						.filter((v): v is string => !!v)
-				)
-			];
-			return {
-				externalId: e.id as string,
-				startTs: Math.floor(startMs / 1000),
-				endTs: Math.floor(endMs / 1000),
-				allDay,
-				title: (e.summary as string) ?? '(untitled)',
-				description: e.description as string | undefined,
-				location: e.location as string | undefined,
-				attendees
-			};
-		});
+		.filter((event) => event.status !== 'cancelled')
+		.map((event) =>
+			googleEventFromResponse(event, {
+				title: '(untitled)',
+				startTs: 0,
+				endTs: 0,
+				allDay: false
+			})
+		);
 }

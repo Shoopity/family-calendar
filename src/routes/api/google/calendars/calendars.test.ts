@@ -10,10 +10,16 @@ const mocks = vi.hoisted(() => ({
 	upsertCalendar: vi.fn(),
 	runGoogleAccountOperation: vi.fn(),
 	validGoogleAccessToken: vi.fn(),
+	isGoogleAuthorizationError: vi.fn(),
+	clearGoogleReconnectProfile: vi.fn(),
+	markGoogleReconnectProfile: vi.fn(),
 	publishLive: vi.fn()
 }));
 
-vi.mock('$lib/server/google', () => ({ listCalendars: mocks.listCalendars }));
+vi.mock('$lib/server/google', () => ({
+	listCalendars: mocks.listCalendars,
+	isGoogleAuthorizationError: mocks.isGoogleAuthorizationError
+}));
 vi.mock('$lib/server/db/repo', () => ({
 	clearUnselectedGoogleCalendarEvents: mocks.clearUnselectedGoogleCalendarEvents,
 	ensureGoogleCalendarSelections: mocks.ensureGoogleCalendarSelections,
@@ -24,7 +30,9 @@ vi.mock('$lib/server/db/repo', () => ({
 }));
 vi.mock('$lib/server/sync', () => ({
 	runGoogleAccountOperation: (operation: () => Promise<unknown>) => operation(),
-	validGoogleAccessToken: mocks.validGoogleAccessToken
+	validGoogleAccessToken: mocks.validGoogleAccessToken,
+	clearGoogleReconnectProfile: mocks.clearGoogleReconnectProfile,
+	markGoogleReconnectProfile: mocks.markGoogleReconnectProfile
 }));
 vi.mock('$lib/server/live', () => ({ publishLive: mocks.publishLive }));
 
@@ -45,6 +53,7 @@ describe('/api/google/calendars selections', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mocks.validGoogleAccessToken.mockResolvedValue('access-token');
+		mocks.isGoogleAuthorizationError.mockReturnValue(false);
 		mocks.getOAuthToken.mockReturnValue({ accountEmail: 'wife@example.com' });
 		mocks.getAllGoogleTokens.mockReturnValue([]);
 		mocks.listCalendars.mockResolvedValue([
@@ -87,6 +96,7 @@ describe('/api/google/calendars selections', () => {
 			}
 		]);
 		expect(result.primaryCalendarId).toBe(12);
+		expect(mocks.runGoogleAccountOperation).not.toHaveBeenCalled();
 	});
 
 	it('saves account-scoped choices, deletes hidden cache, and publishes a dashboard refresh', async () => {
@@ -147,5 +157,16 @@ describe('/api/google/calendars selections', () => {
 			profileId: 7,
 			accountEmail: 'wife@example.com'
 		});
+	});
+
+	it('returns a profile-specific reconnect response when Google authorization has expired', async () => {
+		mocks.isGoogleAuthorizationError.mockReturnValue(true);
+		mocks.listCalendars.mockRejectedValue(new Error('expired'));
+
+		await expect(
+			get({ url: new URL('http://localhost/api/google/calendars?profileId=7') })
+		).rejects.toMatchObject({ status: 401 });
+
+		expect(mocks.markGoogleReconnectProfile).toHaveBeenCalledWith(7);
 	});
 });

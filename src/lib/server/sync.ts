@@ -3,6 +3,7 @@
 import {
 	GOOGLE_PROVIDER,
 	isGoogleConfigured,
+	isGoogleAuthorizationError,
 	listCalendars,
 	listEvents,
 	refreshAccessToken
@@ -26,8 +27,24 @@ import {
 } from './db/repo';
 import { loadConfig } from './config';
 import type { StoredToken } from './db/repo';
+import { logEvent } from './debugLog';
+import { GoogleRequestError } from './google';
 
 let googleOperationQueue: Promise<void> = Promise.resolve();
+let activeGoogleSync: Promise<number> | null = null;
+const googleReconnectProfiles = new Set<number | null>();
+
+export function getGoogleReconnectProfiles(): Array<number | null> {
+	return [...googleReconnectProfiles];
+}
+
+export function markGoogleReconnectProfile(profileId?: number): void {
+	googleReconnectProfiles.add(profileId ?? null);
+}
+
+export function clearGoogleReconnectProfile(profileId?: number): void {
+	googleReconnectProfiles.delete(profileId ?? null);
+}
 
 export function runGoogleAccountOperation<T>(operation: () => Promise<T>): Promise<T> {
 	const result = googleOperationQueue.then(operation, operation);
@@ -40,15 +57,24 @@ export function runGoogleAccountOperation<T>(operation: () => Promise<T>): Promi
 
 /** Replace the connected account only after any old-account sync has finished. */
 export function replaceGoogleAccount(token: StoredToken): Promise<void> {
-	return runGoogleAccountOperation(async () => replaceGoogleAccountRepo(token));
+	return runGoogleAccountOperation(async () => {
+		await replaceGoogleAccountRepo(token);
+		googleReconnectProfiles.delete(null);
+	});
 }
 
 export function clearGoogleAccount(): Promise<void> {
-	return runGoogleAccountOperation(async () => clearGoogleAccountRepo());
+	return runGoogleAccountOperation(async () => {
+		await clearGoogleAccountRepo();
+		googleReconnectProfiles.clear();
+	});
 }
 
 export function saveGoogleProfileToken(token: StoredToken): Promise<void> {
-	return runGoogleAccountOperation(async () => saveOAuthToken(token));
+	return runGoogleAccountOperation(async () => {
+		await saveOAuthToken(token);
+		googleReconnectProfiles.delete(token.profileId ?? null);
+	});
 }
 
 /** The window we sync events within: 2 weeks back, 6 weeks forward. */
@@ -69,13 +95,56 @@ export async function validGoogleAccessToken(profileId?: number): Promise<string
 	if (token.accessToken && token.accessExpiresAt && token.accessExpiresAt - 60 > now) {
 		return token.accessToken;
 	}
-	const refreshed = await refreshAccessToken(token.refreshToken);
+	const startedAt = Date.now();
+	let refreshed: Awaited<ReturnType<typeof refreshAccessToken>>;
+	try {
+		refreshed = await refreshAccessToken(token.refreshToken);
+		googleReconnectProfiles.delete(profileId ?? null);
+	} catch (e) {
+		if (isGoogleAuthorizationError(e)) googleReconnectProfiles.add(profileId ?? null);
+		logGooglePhaseFailure(profileId, 'tokenRefresh', startedAt, e);
+		throw e;
+	}
 	saveOAuthToken({
 		...token,
 		accessToken: refreshed.accessToken,
 		accessExpiresAt: now + refreshed.expiresIn
 	});
 	return refreshed.accessToken;
+}
+
+function logGooglePhaseFailure(
+	profileId: number | undefined,
+	phase: string,
+	startedAt: number,
+	cause: unknown
+): void {
+	logEvent('google.sync.phaseFailed', {
+		profileId: profileId ?? null,
+		phase,
+		durationMs: Date.now() - startedAt,
+		errorCode:
+			cause instanceof GoogleRequestError
+				? (cause.code ?? cause.status)
+				: cause instanceof Error
+					? cause.name
+					: 'unknown'
+	});
+}
+
+async function runGooglePhase<T>(
+	profileId: number | undefined,
+	phase: string,
+	operation: () => Promise<T>
+): Promise<T> {
+	const startedAt = Date.now();
+	try {
+		return await operation();
+	} catch (e) {
+		if (isGoogleAuthorizationError(e)) googleReconnectProfiles.add(profileId ?? null);
+		logGooglePhaseFailure(profileId, phase, startedAt, e);
+		throw e;
+	}
 }
 
 /**
@@ -95,7 +164,10 @@ async function syncGoogleForProfile(
 	const profiles = cfg.profiles.map((p) => ({ id: p.id, emails: p.emails ?? [] }));
 	const sharedEmails = cfg.family.sharedEmails ?? [];
 
-	const calendars = await listCalendars(accessToken);
+	const calendars = await runGooglePhase(profileId, 'calendarList', () =>
+		listCalendars(accessToken)
+	);
+	googleReconnectProfiles.delete(profileId ?? null);
 	const accountId = accountEmail ?? calendars.find((calendar) => calendar.primary)?.id;
 	if (!accountId) throw new Error('Google did not return a primary calendar for this account.');
 	const selectedCalendars = ensureGoogleCalendarSelections(accountId, calendars);
@@ -116,7 +188,9 @@ async function syncGoogleForProfile(
 		});
 		const calendarProfileId =
 			getCalendars(GOOGLE_PROVIDER).find((c) => c.id === calId)?.profileId ?? profileId;
-		const events = await listEvents(accessToken, cal.id, timeMin, timeMax);
+		const events = await runGooglePhase(profileId, 'eventPage', () =>
+			listEvents(accessToken, cal.id, timeMin, timeMax)
+		);
 		for (const e of events) {
 			const byAttendee = matchAttendees(e.attendees, profiles, sharedEmails);
 			upsertEvent({
@@ -149,15 +223,25 @@ async function syncGoogleUnqueued(): Promise<number> {
 	let totalCount = 0;
 
 	for (const token of tokens) {
-		const count = await syncGoogleForProfile(token.profileId, token.accountEmail);
-		totalCount += count;
+		const startedAt = Date.now();
+		try {
+			const count = await syncGoogleForProfile(token.profileId, token.accountEmail);
+			totalCount += count;
+		} catch (e) {
+			logGooglePhaseFailure(token.profileId, 'account', startedAt, e);
+		}
 	}
 
 	return totalCount;
 }
 
 export function syncGoogle(): Promise<number> {
-	return runGoogleAccountOperation(syncGoogleUnqueued);
+	if (activeGoogleSync) return activeGoogleSync;
+	const operation = runGoogleAccountOperation(syncGoogleUnqueued);
+	activeGoogleSync = operation.finally(() => {
+		activeGoogleSync = null;
+	});
+	return activeGoogleSync;
 }
 
 /**

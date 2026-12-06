@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
 	getCalendarById: vi.fn(),
 	getEventCalendarExternalId: vi.fn(),
 	setEventProfileSelection: vi.fn(),
+	upsertEvent: vi.fn(),
 	insertEvent: vi.fn(),
 	listCalendars: vi.fn(),
 	updateEvent: vi.fn(),
@@ -16,7 +17,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$lib/server/db/repo', () => ({
 	getCalendarById: mocks.getCalendarById,
 	getEventCalendarExternalId: mocks.getEventCalendarExternalId,
-	setEventProfileSelection: mocks.setEventProfileSelection
+	setEventProfileSelection: mocks.setEventProfileSelection,
+	upsertEvent: mocks.upsertEvent
 }));
 vi.mock('$lib/server/google', () => ({
 	insertEvent: mocks.insertEvent,
@@ -56,8 +58,22 @@ describe('POST /api/google/events', () => {
 		mocks.listCalendars.mockResolvedValue([
 			{ id: 'wife@example.com', summary: 'Wife', accessRole: 'owner' }
 		]);
-		mocks.insertEvent.mockResolvedValue({ id: 'created-event' });
-		mocks.updateEvent.mockResolvedValue(undefined);
+		mocks.insertEvent.mockResolvedValue({
+			externalId: 'created-event',
+			startTs: 100,
+			endTs: 200,
+			allDay: false,
+			title: 'Family dinner',
+			attendees: []
+		});
+		mocks.updateEvent.mockResolvedValue({
+			externalId: 'existing-event',
+			startTs: 300,
+			endTs: 400,
+			allDay: false,
+			title: 'Updated appointment',
+			attendees: []
+		});
 		mocks.syncGoogle.mockResolvedValue(1);
 	});
 
@@ -99,6 +115,13 @@ describe('POST /api/google/events', () => {
 			expect.objectContaining({ title: 'Family dinner' })
 		);
 		expect(mocks.setEventProfileSelection).toHaveBeenCalledWith(12, 'created-event', [2]);
+		expect(mocks.upsertEvent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				calendarId: 12,
+				externalId: 'created-event',
+				title: 'Family dinner'
+			})
+		);
 		mocks.getEventCalendarExternalId.mockReturnValue({
 			calendarId: 12,
 			externalId: 'existing-event'
@@ -118,6 +141,73 @@ describe('POST /api/google/events', () => {
 			'wife@example.com',
 			'existing-event',
 			expect.objectContaining({ title: 'Updated appointment' })
+		);
+	});
+
+	it('returns after caching a confirmed write while the follow-up sync is stalled', async () => {
+		let finishSync!: (count: number) => void;
+		mocks.syncGoogle.mockReturnValue(
+			new Promise<number>((resolve) => {
+				finishSync = resolve;
+			})
+		);
+
+		const response = await post({
+			request: request({
+				calendarId: 12,
+				title: 'Family dinner',
+				startTs: 100,
+				endTs: 200,
+				allDay: false,
+				profileIds: [2]
+			})
+		});
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ ok: true });
+		expect(mocks.upsertEvent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				calendarId: 12,
+				externalId: 'created-event',
+				startTs: 100,
+				endTs: 200,
+				title: 'Family dinner'
+			})
+		);
+		expect(mocks.publishLive).toHaveBeenCalledOnce();
+		expect(mocks.syncGoogle).toHaveBeenCalledOnce();
+		finishSync(0);
+	});
+
+	it('updates the cached row using the original Google event ID', async () => {
+		mocks.getEventCalendarExternalId.mockReturnValue({
+			calendarId: 12,
+			externalId: 'existing-event'
+		});
+
+		await post({
+			request: request({
+				eventId: 44,
+				title: 'Updated appointment',
+				startTs: 300,
+				endTs: 400,
+				allDay: false,
+				profileIds: [2]
+			})
+		});
+
+		expect(mocks.updateEvent).toHaveBeenCalledWith(
+			'access-token',
+			'wife@example.com',
+			'existing-event',
+			expect.objectContaining({ title: 'Updated appointment' })
+		);
+		expect(mocks.upsertEvent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				calendarId: 12,
+				externalId: 'existing-event',
+				title: 'Updated appointment'
+			})
 		);
 	});
 });
