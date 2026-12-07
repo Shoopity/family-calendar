@@ -92,8 +92,8 @@
 
 	function eventCanBeEdited(e: FamilyEvent): boolean {
 		if (family.readOnly) return false;
-		if (family.isLocalEventId(e.id)) {
-			const localId = family.localIdOf(e.id);
+		if (family.isLocalEvent(e)) {
+			const localId = family.localIdOf(e);
 			return family.localEvents.some((event) => event.id === localId);
 		}
 		if (
@@ -107,8 +107,8 @@
 	}
 
 	function eventCalendarName(e: FamilyEvent): string | undefined {
-		if (!family.isLocalEventId(e.id)) return undefined;
-		const localId = family.localIdOf(e.id);
+		if (!family.isLocalEvent(e)) return undefined;
+		const localId = family.localIdOf(e);
 		const localEvent = family.localEvents.find((event) => event.id === localId);
 		return family.localCalendars.find((calendar) => calendar.id === localEvent?.calendarId)?.name;
 	}
@@ -117,8 +117,8 @@
 		const e = selectedEvent;
 		if (!e || !eventCanBeEdited(e)) return;
 		selectedEvent = null;
-		if (family.isLocalEventId(e.id)) {
-			const localId = family.localIdOf(e.id);
+		if (family.isLocalEvent(e)) {
+			const localId = family.localIdOf(e);
 			editing = family.localEvents.find((event) => event.id === localId) ?? null;
 			editingGoogle = null;
 			if (editing) editorOpen = true;

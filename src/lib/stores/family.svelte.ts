@@ -305,16 +305,15 @@ class FamilyStore {
 		}
 	}
 
-	// Event id namespaces so different sources never clash:
-	//   demo:   < 1,000,000
-	//   synced: [1,000,000, 2,000,000)
-	//   local:  [2,000,000, 3,000,000)
+	// Numeric IDs remain for existing selection/editor APIs. Source fields, not
+	// numeric ranges, determine event ownership and keyed-list identity.
 	static SYNCED_BASE = 1_000_000;
 	static LOCAL_BASE = 2_000_000;
 
 	/**
 	 * Merge synced calendar events (from SQLite) into the store. Fully replaced
-	 * on each apply (idempotent); leaves demo + local events untouched.
+	 * on each apply (idempotent); leaves demo + local events untouched. The
+	 * source provider—not the transformed numeric display ID—identifies rows.
 	 */
 	applySyncedEvents(
 		events: Array<{
@@ -330,11 +329,12 @@ class FamilyStore {
 			sourceProvider: string;
 		}>
 	) {
-		const B = FamilyStore.SYNCED_BASE;
-		this.data.events = this.data.events.filter((e) => e.id < B || e.id >= FamilyStore.LOCAL_BASE);
+		this.data.events = this.data.events.filter(
+			(event) => event.sourceProvider !== 'google' && event.sourceProvider !== 'ical'
+		);
 		for (const e of events) {
 			this.data.events.push({
-				id: B + e.id,
+				id: FamilyStore.SYNCED_BASE + e.id,
 				title: e.title,
 				start: new Date(e.startTs * 1000),
 				end: new Date(e.endTs * 1000),
@@ -350,17 +350,18 @@ class FamilyStore {
 
 	/** Re-materialize local (user-created) events into data.events. */
 	private materializeLocalEvents() {
-		const B = FamilyStore.LOCAL_BASE;
-		this.data.events = this.data.events.filter((e) => e.id < B || e.id >= B + B);
+		this.data.events = this.data.events.filter((event) => event.sourceProvider !== 'local');
 		for (const e of this.localEvents) {
 			this.data.events.push({
-				id: B + e.id,
+				id: FamilyStore.LOCAL_BASE + e.id,
 				title: e.title,
 				start: new Date(e.startTs * 1000),
 				end: new Date(e.endTs * 1000),
 				allDay: e.allDay,
 				location: e.location,
-				profileIds: e.profileIds
+				profileIds: e.profileIds,
+				sourceProvider: 'local',
+				sourceLocalEventId: e.id
 			});
 		}
 	}
@@ -695,12 +696,12 @@ class FamilyStore {
 		this.persistFamilyData();
 	}
 
-	/** Whether an event id is a user-created local event (vs demo/synced). */
-	isLocalEventId(id: number): boolean {
-		return id >= FamilyStore.LOCAL_BASE && id < FamilyStore.LOCAL_BASE + FamilyStore.LOCAL_BASE;
+	/** Whether an event came from the user's local calendar. */
+	isLocalEvent(event: FamilyEvent): boolean {
+		return event.sourceProvider === 'local' && event.sourceLocalEventId !== undefined;
 	}
-	localIdOf(eventId: number): number {
-		return eventId - FamilyStore.LOCAL_BASE;
+	localIdOf(event: FamilyEvent): number | undefined {
+		return event.sourceLocalEventId;
 	}
 
 	private fdTimer?: ReturnType<typeof setTimeout>;

@@ -60,6 +60,23 @@ export interface FamilyEvent {
 	sourceProvider?: string;
 	sourceCalendarId?: number;
 	sourceEventId?: number;
+	/** Stable local-store ID; present only for locally created events. */
+	sourceLocalEventId?: number;
+}
+
+/** Source-qualified identity for keyed event lists, independent of display IDs. */
+export function familyEventKey(event: FamilyEvent): string {
+	if (event.sourceProvider === 'local' && event.sourceLocalEventId !== undefined) {
+		return `local:${event.sourceLocalEventId}`;
+	}
+	if (
+		(event.sourceProvider === 'google' || event.sourceProvider === 'ical') &&
+		event.sourceCalendarId !== undefined &&
+		event.sourceEventId !== undefined
+	) {
+		return `${event.sourceProvider}:${event.sourceCalendarId}:${event.sourceEventId}`;
+	}
+	return `demo:${event.id}`;
 }
 
 /** Icon keys for routine steps — resolved to SVGs in lib/icons. */
