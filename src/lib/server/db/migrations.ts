@@ -191,5 +191,19 @@ export const migrations: Migration[] = [
 				PRIMARY KEY (calendar_id, external_id)
 			);
 		`
+	},
+	{
+		version: 10,
+		name: 'google_calendar_account_access',
+		sql: `
+			CREATE TABLE google_calendar_access (
+				account_email TEXT NOT NULL,
+				calendar_external_id TEXT NOT NULL,
+				PRIMARY KEY (account_email, calendar_external_id)
+			);
+			INSERT OR IGNORE INTO google_calendar_access (account_email, calendar_external_id)
+			SELECT account_email, calendar_external_id
+			FROM google_calendar_selections;
+		`
 	}
 ];

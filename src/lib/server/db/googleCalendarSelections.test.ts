@@ -15,8 +15,9 @@ vi.mock('../crypto', () => ({
 }));
 
 import {
-	clearUnselectedGoogleCalendarEvents,
 	ensureGoogleCalendarSelections,
+	pruneUnselectedGoogleCalendarEvents,
+	saveGoogleCalendarAccess,
 	saveGoogleCalendarSelections
 } from './repo';
 
@@ -43,6 +44,15 @@ describe('Google calendar selections', () => {
 				id INTEGER PRIMARY KEY,
 				calendar_id INTEGER NOT NULL,
 				external_id TEXT NOT NULL
+			);
+			CREATE TABLE google_calendar_access (
+				account_email TEXT NOT NULL,
+				calendar_external_id TEXT NOT NULL,
+				PRIMARY KEY (account_email, calendar_external_id)
+			);
+			CREATE TABLE oauth_tokens (
+				provider TEXT NOT NULL,
+				account_email TEXT
 			);
 		`);
 		mocks.getDb.mockReturnValue(db);
@@ -93,25 +103,39 @@ describe('Google calendar selections', () => {
 		);
 	});
 
-	it('removes only hidden shared-account Google events from the local cache', () => {
+	it('keeps events selected by any connected account with access and hides them after the final uncheck', () => {
 		db.exec(`
-			INSERT INTO calendars VALUES
-				(1, 'google', 'hidden@example.com', NULL),
-				(2, 'google', 'visible@example.com', NULL),
-				(3, 'google', 'hidden@example.com', 8),
-				(4, 'ical', 'hidden@example.com', NULL);
-			INSERT INTO events VALUES
-				(1, 1, 'hidden-event'),
-				(2, 2, 'visible-event'),
-				(3, 3, 'profile-event'),
-				(4, 4, 'ical-event');
+			INSERT INTO calendars VALUES (1, 'google', 'shared@example.com', NULL);
+			INSERT INTO events VALUES (1, 1, 'shared-event');
+			INSERT INTO oauth_tokens VALUES
+				('google', 'a@example.com'),
+				('google', 'b@example.com');
 		`);
+		saveGoogleCalendarAccess('a@example.com', ['shared@example.com']);
+		saveGoogleCalendarAccess('b@example.com', ['shared@example.com']);
+		saveGoogleCalendarSelections('a@example.com', [{ id: 'shared@example.com', selected: false }]);
+		saveGoogleCalendarSelections('b@example.com', [{ id: 'shared@example.com', selected: true }]);
 
-		clearUnselectedGoogleCalendarEvents(undefined, ['hidden@example.com']);
+		pruneUnselectedGoogleCalendarEvents();
+		expect(db.prepare('SELECT COUNT(*) AS count FROM events').get()).toEqual({ count: 1 });
 
-		const remaining = db.prepare('SELECT id FROM events ORDER BY id').all() as Array<{
-			id: number;
-		}>;
-		expect(remaining.map((row) => row.id)).toEqual([2, 3, 4]);
+		saveGoogleCalendarSelections('b@example.com', [{ id: 'shared@example.com', selected: false }]);
+		pruneUnselectedGoogleCalendarEvents();
+		expect(db.prepare('SELECT COUNT(*) AS count FROM events').get()).toEqual({ count: 0 });
+	});
+
+	it('ignores a disconnected account selection when deciding visibility', () => {
+		db.exec(`
+			INSERT INTO calendars VALUES (1, 'google', 'shared@example.com', NULL);
+			INSERT INTO events VALUES (1, 1, 'shared-event');
+			INSERT INTO oauth_tokens VALUES ('google', 'b@example.com');
+		`);
+		saveGoogleCalendarAccess('a@example.com', ['shared@example.com']);
+		saveGoogleCalendarAccess('b@example.com', ['shared@example.com']);
+		saveGoogleCalendarSelections('a@example.com', [{ id: 'shared@example.com', selected: true }]);
+
+		pruneUnselectedGoogleCalendarEvents();
+
+		expect(db.prepare('SELECT COUNT(*) AS count FROM events').get()).toEqual({ count: 0 });
 	});
 });

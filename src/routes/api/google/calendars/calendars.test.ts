@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
 	listCalendars: vi.fn(),
-	clearUnselectedGoogleCalendarEvents: vi.fn(),
 	ensureGoogleCalendarSelections: vi.fn(),
 	getOAuthToken: vi.fn(),
 	getAllGoogleTokens: vi.fn(),
 	saveGoogleCalendarSelections: vi.fn(),
+	saveGoogleCalendarAccess: vi.fn(),
+	pruneUnselectedGoogleCalendarEvents: vi.fn(),
 	upsertCalendar: vi.fn(),
 	runGoogleAccountOperation: vi.fn(),
 	validGoogleAccessToken: vi.fn(),
@@ -21,11 +22,12 @@ vi.mock('$lib/server/google', () => ({
 	isGoogleAuthorizationError: mocks.isGoogleAuthorizationError
 }));
 vi.mock('$lib/server/db/repo', () => ({
-	clearUnselectedGoogleCalendarEvents: mocks.clearUnselectedGoogleCalendarEvents,
 	ensureGoogleCalendarSelections: mocks.ensureGoogleCalendarSelections,
 	getOAuthToken: mocks.getOAuthToken,
 	getAllGoogleTokens: mocks.getAllGoogleTokens,
 	saveGoogleCalendarSelections: mocks.saveGoogleCalendarSelections,
+	saveGoogleCalendarAccess: mocks.saveGoogleCalendarAccess,
+	pruneUnselectedGoogleCalendarEvents: mocks.pruneUnselectedGoogleCalendarEvents,
 	upsertCalendar: mocks.upsertCalendar
 }));
 vi.mock('$lib/server/sync', () => ({
@@ -107,9 +109,11 @@ describe('/api/google/calendars selections', () => {
 			{ id: 'wife@example.com', selected: true },
 			{ id: 'shared@example.com', selected: false }
 		]);
-		expect(mocks.clearUnselectedGoogleCalendarEvents).toHaveBeenCalledWith(undefined, [
+		expect(mocks.saveGoogleCalendarAccess).toHaveBeenCalledWith('wife@example.com', [
+			'wife@example.com',
 			'shared@example.com'
 		]);
+		expect(mocks.pruneUnselectedGoogleCalendarEvents).toHaveBeenCalledOnce();
 		expect(mocks.publishLive).toHaveBeenCalledOnce();
 	});
 
@@ -134,7 +138,8 @@ describe('/api/google/calendars selections', () => {
 			{ id: 'wife@example.com', selected: true },
 			{ id: 'shared@example.com', selected: false }
 		]);
-		expect(mocks.clearUnselectedGoogleCalendarEvents).toHaveBeenCalledWith(7, [
+		expect(mocks.saveGoogleCalendarAccess).toHaveBeenCalledWith('wife@example.com', [
+			'wife@example.com',
 			'shared@example.com'
 		]);
 	});

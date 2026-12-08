@@ -12,14 +12,15 @@ import { fetchIcsEvents, type IcsEvent } from './ical';
 import {
 	clearCalendarEvents,
 	clearGoogleAccount as clearGoogleAccountRepo,
-	clearUnselectedGoogleCalendarEvents,
 	ensureGoogleCalendarSelections,
 	getCalendars,
 	getOAuthToken,
 	reconcileGoogleCalendarEvents,
 	replaceGoogleAccount as replaceGoogleAccountRepo,
 	saveOAuthToken,
+	saveGoogleCalendarAccess,
 	setCalendarSynced,
+	pruneUnselectedGoogleCalendarEvents,
 	upsertCalendar,
 	upsertEvent,
 	type CalendarRow,
@@ -171,10 +172,10 @@ async function syncGoogleForProfile(
 	const accountId = accountEmail ?? calendars.find((calendar) => calendar.primary)?.id;
 	if (!accountId) throw new Error('Google did not return a primary calendar for this account.');
 	const selectedCalendars = ensureGoogleCalendarSelections(accountId, calendars);
-	const unselectedIds = calendars
-		.filter((calendar) => !selectedCalendars.get(calendar.id))
-		.map((calendar) => calendar.id);
-	clearUnselectedGoogleCalendarEvents(profileId, unselectedIds);
+	saveGoogleCalendarAccess(
+		accountId,
+		calendars.map((calendar) => calendar.id)
+	);
 
 	let count = 0;
 	for (const cal of calendars) {
@@ -186,8 +187,6 @@ async function syncGoogleForProfile(
 			colorHex: cal.backgroundColor,
 			profileId
 		});
-		const calendarProfileId =
-			getCalendars(GOOGLE_PROVIDER).find((c) => c.id === calId)?.profileId ?? profileId;
 		const events = await runGooglePhase(profileId, 'eventPage', () =>
 			listEvents(accessToken, cal.id, timeMin, timeMax)
 		);
@@ -202,7 +201,7 @@ async function syncGoogleForProfile(
 				title: e.title,
 				description: e.description,
 				location: e.location,
-				profileIds: byAttendee ?? (calendarProfileId ? [calendarProfileId] : [])
+				profileIds: byAttendee ?? (profileId ? [profileId] : [])
 			});
 			count += 1;
 		}
@@ -232,6 +231,7 @@ async function syncGoogleUnqueued(): Promise<number> {
 		}
 	}
 
+	pruneUnselectedGoogleCalendarEvents();
 	return totalCount;
 }
 

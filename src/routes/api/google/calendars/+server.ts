@@ -2,11 +2,12 @@ import { error, json } from '@sveltejs/kit';
 import { z } from 'zod';
 import { isGoogleAuthorizationError, listCalendars } from '$lib/server/google';
 import {
-	clearUnselectedGoogleCalendarEvents,
 	ensureGoogleCalendarSelections,
 	getAllGoogleTokens,
 	getOAuthToken,
 	saveGoogleCalendarSelections,
+	saveGoogleCalendarAccess,
+	pruneUnselectedGoogleCalendarEvents,
 	upsertCalendar
 } from '$lib/server/db/repo';
 import {
@@ -34,6 +35,10 @@ async function connectedCalendars(profileId?: number) {
 	if (!accountEmail || !primary) {
 		throw error(502, 'Google did not return a primary calendar for this account.');
 	}
+	saveGoogleCalendarAccess(
+		accountEmail,
+		calendars.map((calendar) => calendar.id)
+	);
 	const selected = ensureGoogleCalendarSelections(accountEmail, calendars);
 	return { calendars, accountEmail, selected, profileId };
 }
@@ -130,10 +135,7 @@ export const PUT: RequestHandler = ({ request }) =>
 					selected: selectedIds.has(calendar.id)
 				}))
 			);
-			clearUnselectedGoogleCalendarEvents(
-				profileId,
-				account.calendars.filter((calendar) => !selectedIds.has(calendar.id)).map((c) => c.id)
-			);
+			pruneUnselectedGoogleCalendarEvents();
 			publishLive();
 			return json({ ok: true });
 		} catch (e) {

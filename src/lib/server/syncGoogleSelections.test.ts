@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
 	refreshAccessToken: vi.fn(),
 	clearCalendarEvents: vi.fn(),
 	clearGoogleAccount: vi.fn(),
-	clearUnselectedGoogleCalendarEvents: vi.fn(),
 	ensureGoogleCalendarSelections: vi.fn(),
 	getCalendars: vi.fn(),
 	getOAuthToken: vi.fn(),
@@ -18,6 +17,8 @@ const mocks = vi.hoisted(() => ({
 	upsertCalendar: vi.fn(),
 	upsertEvent: vi.fn(),
 	getAllGoogleTokens: vi.fn(),
+	saveGoogleCalendarAccess: vi.fn(),
+	pruneUnselectedGoogleCalendarEvents: vi.fn(),
 	loadConfig: vi.fn(),
 	logEvent: vi.fn(),
 	isGoogleAuthorizationError: vi.fn(),
@@ -44,7 +45,6 @@ vi.mock('./google', () => ({
 vi.mock('./db/repo', () => ({
 	clearCalendarEvents: mocks.clearCalendarEvents,
 	clearGoogleAccount: mocks.clearGoogleAccount,
-	clearUnselectedGoogleCalendarEvents: mocks.clearUnselectedGoogleCalendarEvents,
 	ensureGoogleCalendarSelections: mocks.ensureGoogleCalendarSelections,
 	getCalendars: mocks.getCalendars,
 	getOAuthToken: mocks.getOAuthToken,
@@ -54,7 +54,9 @@ vi.mock('./db/repo', () => ({
 	setCalendarSynced: mocks.setCalendarSynced,
 	upsertCalendar: mocks.upsertCalendar,
 	upsertEvent: mocks.upsertEvent,
-	getAllGoogleTokens: mocks.getAllGoogleTokens
+	getAllGoogleTokens: mocks.getAllGoogleTokens,
+	saveGoogleCalendarAccess: mocks.saveGoogleCalendarAccess,
+	pruneUnselectedGoogleCalendarEvents: mocks.pruneUnselectedGoogleCalendarEvents
 }));
 vi.mock('./config', () => ({ loadConfig: mocks.loadConfig }));
 vi.mock('./ical', () => ({ fetchIcsEvents: vi.fn() }));
@@ -96,7 +98,7 @@ describe('Google calendar selection sync', () => {
 		mocks.listEvents.mockResolvedValue([]);
 	});
 
-	it('skips unchecked calendars on future sync and clears their cached events', async () => {
+	it('skips unchecked calendars and records account access before global visibility pruning', async () => {
 		await syncGoogle();
 
 		expect(mocks.listEvents).toHaveBeenCalledOnce();
@@ -106,9 +108,11 @@ describe('Google calendar selection sync', () => {
 			expect.any(Date),
 			expect.any(Date)
 		);
-		expect(mocks.clearUnselectedGoogleCalendarEvents).toHaveBeenCalledWith(undefined, [
+		expect(mocks.saveGoogleCalendarAccess).toHaveBeenCalledWith('wife@example.com', [
+			'wife@example.com',
 			'shared@example.com'
 		]);
+		expect(mocks.pruneUnselectedGoogleCalendarEvents).toHaveBeenCalledOnce();
 	});
 
 	it('reconciles a selected calendar against its complete fetched event set', async () => {
