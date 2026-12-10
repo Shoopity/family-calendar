@@ -1320,7 +1320,7 @@
 		{/if}
 
 		{#if tab === 'chores'}
-			<ChoreBoard />
+			<ChoreBoard profileList={data.profiles} />
 		{/if}
 
 		<div class="tabbarslot">

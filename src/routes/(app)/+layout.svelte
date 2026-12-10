@@ -10,7 +10,7 @@
 	import TvIdleScreen from '$lib/components/TvIdleScreen.svelte';
 	import PhoneMirrorPanel from '$lib/components/PhoneMirrorPanel.svelte';
 	import { dragScroll } from '$lib/actions/dragScroll';
-	import { isWithinWindow, shouldShowTouchScreensaver } from '$lib/time';
+	import { isWithinWindow, navigationActivity, shouldShowTouchScreensaver } from '$lib/time';
 	import { isDarkNow } from '$lib/sun';
 	import { invalidateAll, goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -145,10 +145,16 @@
 	// from anywhere, including a phone — it falls back on its own instead
 	// of staying wherever it was left indefinitely.
 	const AWAY_TIMEOUT_MS = 20 * 60_000;
+	let lastPath: string | null = null;
 	$effect(() => {
-		const _path = page.url.pathname; // any navigation counts as activity, wherever it came from
-		untrack(() => uiLog('nav', { path: _path }));
-		untrack(() => (lastActivity = Date.now()));
+		const path = page.url.pathname;
+		const activity = untrack(() => navigationActivity(lastPath, path, lastActivity, Date.now()));
+		lastPath = activity.pathname;
+		if (!activity.changed) return;
+		untrack(() => {
+			uiLog('nav', { path });
+			lastActivity = activity.lastActivity;
+		});
 	});
 	$effect(() => {
 		if (page.url.pathname !== '/' && tick - lastActivity > AWAY_TIMEOUT_MS) {

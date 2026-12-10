@@ -4,10 +4,12 @@
 	let {
 		title = 'Enter PIN',
 		subtitle = '',
+		errorMessage = 'Incorrect PIN. Try again.',
 		onComplete
 	}: {
 		title?: string;
 		subtitle?: string;
+		errorMessage?: string;
 		/** Return true if accepted; false shows an error + clears. */
 		onComplete: (pin: string) => Promise<boolean>;
 	} = $props();
@@ -51,7 +53,7 @@
 			<span class="dot" class:filled={i < pin.length}></span>
 		{/each}
 	</div>
-	{#if error}<p class="type-caption err">Incorrect PIN. Try again.</p>{/if}
+	{#if error}<p class="type-caption err">{errorMessage}</p>{/if}
 
 	<div class="keys">
 		{#each ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as d (d)}

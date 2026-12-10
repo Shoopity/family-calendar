@@ -108,6 +108,23 @@ const ChoreSchema = z.object({
 	completedBy: z.number().int().optional() // Profile ID who completed it
 });
 
+const ChoreActivitySchema = z.object({
+	id: z.number().int(),
+	choreId: z.number().int(),
+	choreName: z.string().max(120),
+	previousAssigneeId: z.number().int(),
+	timestamp: z.number().int(),
+	authorization: z.literal('parental_pin')
+});
+
+export const EditableChoreSchema = z.object({
+	name: z.string().trim().min(1).max(120),
+	icon: z.string().max(8).default('🎯'),
+	starReward: z.number().int().min(1).max(100),
+	frequency: z.enum(['once', 'daily', 'weekly']).default('daily'),
+	dueTime: z.union([z.literal(''), z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)]).optional()
+});
+
 const RewardSchema = z.object({
 	id: z.number().int(),
 	name: z.string().max(120),
@@ -126,10 +143,13 @@ export const FamilyDataSchema = z.object({
 	stars: z.array(StarBalanceSchema).max(50).default([]),
 	rewardClaims: z.array(RewardClaimSchema).max(1000).default([]),
 	rewards: z.array(RewardSchema).max(50).default([]),
-	chores: z.array(ChoreSchema).max(100).default([])
+	chores: z.array(ChoreSchema).max(100).default([]),
+	choreActivity: z.array(ChoreActivitySchema).max(10_000).default([])
 });
 
 export type FamilyDataPersist = z.infer<typeof FamilyDataSchema>;
+export type EditableChore = z.infer<typeof EditableChoreSchema>;
+export type ChoreActivity = z.infer<typeof ChoreActivitySchema>;
 
 const FILE = path.join(DATA_DIR, 'family-data.json');
 
@@ -141,10 +161,60 @@ export async function loadFamilyData(): Promise<FamilyDataPersist | null> {
 	}
 }
 
+async function writeFamilyData(data: FamilyDataPersist): Promise<void> {
+	await fsp.mkdir(DATA_DIR, { recursive: true });
+	await atomicWriteFile(FILE, JSON.stringify(data, null, 2), 'utf8');
+}
+
+let familyDataWriteQueue: Promise<void> = Promise.resolve();
+
+function withFamilyDataWriteLock<T>(operation: () => Promise<T>): Promise<T> {
+	const result = familyDataWriteQueue.then(operation, operation);
+	familyDataWriteQueue = result.then(
+		() => undefined,
+		() => undefined
+	);
+	return result;
+}
+
+function preserveProtectedChoreState(
+	incoming: FamilyDataPersist,
+	current: FamilyDataPersist | null
+): FamilyDataPersist {
+	if (!current) return { ...incoming, choreActivity: [] };
+	const chores = incoming.chores.map((chore) => {
+		const previous = current.chores.find((candidate) => candidate.id === chore.id);
+		if (!previous) return chore;
+		return {
+			...chore,
+			assignedTo: previous.assignedTo,
+			claimedAt: previous.claimedAt,
+			completed: previous.completed,
+			completedAt: previous.completedAt,
+			completedBy: previous.completedBy
+		};
+	});
+	for (const previous of current.chores) {
+		if (
+			(previous.assignedTo !== undefined || previous.completed) &&
+			!chores.some((chore) => chore.id === previous.id)
+		) {
+			chores.push(previous);
+		}
+	}
+	return {
+		...incoming,
+		chores,
+		choreActivity: current.choreActivity
+	};
+}
+
 export async function saveFamilyData(data: FamilyDataPersist): Promise<void> {
 	const validated = FamilyDataSchema.parse(data);
-	await fsp.mkdir(DATA_DIR, { recursive: true });
-	await atomicWriteFile(FILE, JSON.stringify(validated, null, 2), 'utf8');
+	await withFamilyDataWriteLock(async () => {
+		const protectedData = preserveProtectedChoreState(validated, await loadFamilyData());
+		await writeFamilyData(FamilyDataSchema.parse(protectedData));
+	});
 }
 
 export type LocalEventInput = z.infer<typeof LocalEventSchema>;
@@ -166,7 +236,8 @@ export function emptyData(): FamilyDataPersist {
 		stars: [],
 		rewardClaims: [],
 		rewards: [],
-		chores: []
+		chores: [],
+		choreActivity: []
 	};
 }
 
@@ -384,20 +455,38 @@ export async function removeRecipe(id: number): Promise<boolean> {
 
 /** Create or update a chore. */
 export async function upsertChore(c: ChoreInput): Promise<ChoreInput> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	if (c.id && c.id > 0) {
-		const i = data.chores.findIndex((x) => x.id === c.id);
-		if (i >= 0) {
-			data.chores[i] = ChoreSchema.parse({ ...c });
-			await saveFamilyData(data);
-			return data.chores[i];
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		if (c.id && c.id > 0) {
+			const i = data.chores.findIndex((x) => x.id === c.id);
+			if (i >= 0) {
+				data.chores[i] = ChoreSchema.parse({
+					...c,
+					assignedTo: data.chores[i].assignedTo,
+					claimedAt: data.chores[i].claimedAt,
+					completed: data.chores[i].completed,
+					completedAt: data.chores[i].completedAt,
+					completedBy: data.chores[i].completedBy
+				});
+				await writeFamilyData(data);
+				return data.chores[i];
+			}
 		}
+		const id = data.chores.reduce((m, x) => Math.max(m, x.id), 0) + 1;
+		const chore = ChoreSchema.parse({ ...c, id });
+		data.chores.push(chore);
+		await writeFamilyData(data);
+		return chore;
+	});
+}
+
+export class ChoreActionError extends Error {
+	constructor(
+		message: string,
+		readonly status: 400 | 404 | 409
+	) {
+		super(message);
 	}
-	const id = data.chores.reduce((m, x) => Math.max(m, x.id), 0) + 1;
-	const chore = ChoreSchema.parse({ ...c, id });
-	data.chores.push(chore);
-	await saveFamilyData(data);
-	return chore;
 }
 
 /** Get all chores. */
@@ -414,53 +503,103 @@ export async function getChoreById(id: number): Promise<ChoreInput | null> {
 
 /** Claim a chore for a profile. */
 export async function claimChore(choreId: number, profileId: number): Promise<ChoreInput | null> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	const chore = data.chores.find((c) => c.id === choreId);
-	if (!chore) return null;
-	chore.assignedTo = profileId;
-	chore.claimedAt = Math.floor(Date.now() / 1000);
-	chore.completed = false;
-	await saveFamilyData(data);
-	return chore;
+	return withFamilyDataWriteLock(async () => {
+		const config = await loadConfig();
+		if (!config.profiles.some((profile) => profile.id === profileId)) {
+			throw new ChoreActionError('Choose a valid family member.', 400);
+		}
+		const data = (await loadFamilyData()) ?? emptyData();
+		const chore = data.chores.find((c) => c.id === choreId);
+		if (!chore) return null;
+		if (chore.assignedTo !== undefined || chore.completed) {
+			throw new ChoreActionError('This chore has already been claimed or completed.', 409);
+		}
+		chore.assignedTo = profileId;
+		chore.claimedAt = Math.floor(Date.now() / 1000);
+		await writeFamilyData(data);
+		return chore;
+	});
 }
 
 /** Unclaim a chore. */
 export async function unclaimChore(choreId: number): Promise<ChoreInput | null> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	const chore = data.chores.find((c) => c.id === choreId);
-	if (!chore) return null;
-	chore.assignedTo = undefined;
-	chore.claimedAt = undefined;
-	chore.completed = false;
-	chore.completedAt = undefined;
-	chore.completedBy = undefined;
-	await saveFamilyData(data);
-	return chore;
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		const chore = data.chores.find((c) => c.id === choreId);
+		if (!chore) return null;
+		if (chore.assignedTo === undefined || chore.completed) {
+			throw new ChoreActionError('Only a claimed, unfinished chore can be unclaimed.', 409);
+		}
+		const previousAssigneeId = chore.assignedTo;
+		const activityId = data.choreActivity.reduce((max, entry) => Math.max(max, entry.id), 0) + 1;
+		data.choreActivity.push({
+			id: activityId,
+			choreId,
+			choreName: chore.name,
+			previousAssigneeId,
+			timestamp: Math.floor(Date.now() / 1000),
+			authorization: 'parental_pin'
+		});
+		chore.assignedTo = undefined;
+		chore.claimedAt = undefined;
+		await writeFamilyData(data);
+		return chore;
+	});
 }
 
-/** Mark a chore as complete. */
+/** Complete a claimed chore and credit its assignee exactly once. */
 export async function completeChore(
+	choreId: number
+): Promise<{ chore: ChoreInput; starsAwarded: number } | null> {
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		const chore = data.chores.find((c) => c.id === choreId);
+		if (!chore) return null;
+		if (chore.assignedTo === undefined) {
+			throw new ChoreActionError('Claim this chore before completing it.', 409);
+		}
+		if (chore.completed) {
+			throw new ChoreActionError('This chore is already completed.', 409);
+		}
+		chore.completed = true;
+		chore.completedAt = Math.floor(Date.now() / 1000);
+		chore.completedBy = chore.assignedTo;
+		let balance = data.stars.find((star) => star.profileId === chore.assignedTo);
+		if (!balance) {
+			balance = { profileId: chore.assignedTo, stars: 0 };
+			data.stars.push(balance);
+		}
+		balance.stars += chore.starReward;
+		await writeFamilyData(data);
+		return { chore, starsAwarded: chore.starReward };
+	});
+}
+
+/** Update only editable fields, preserving assignment and completion state. */
+export async function updateChore(
 	choreId: number,
-	profileId: number
+	fields: EditableChore
 ): Promise<ChoreInput | null> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	const chore = data.chores.find((c) => c.id === choreId);
-	if (!chore) return null;
-	chore.completed = true;
-	chore.completedAt = Math.floor(Date.now() / 1000);
-	chore.completedBy = profileId;
-	await saveFamilyData(data);
-	return chore;
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		const chore = data.chores.find((c) => c.id === choreId);
+		if (!chore) return null;
+		Object.assign(chore, EditableChoreSchema.parse(fields));
+		await writeFamilyData(data);
+		return chore;
+	});
 }
 
 /** Delete a chore. */
 export async function deleteChore(choreId: number): Promise<boolean> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	const i = data.chores.findIndex((c) => c.id === choreId);
-	if (i < 0) return false;
-	data.chores.splice(i, 1);
-	await saveFamilyData(data);
-	return true;
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		const i = data.chores.findIndex((c) => c.id === choreId);
+		if (i < 0) return false;
+		data.chores.splice(i, 1);
+		await writeFamilyData(data);
+		return true;
+	});
 }
 
 // --- Chore History/Completion Tracking ---
@@ -522,39 +661,38 @@ export async function getAllChoreStats(): Promise<Record<number, ChoreStats>> {
 }
 
 export async function resetCompletedChores(frequency: 'daily' | 'weekly'): Promise<void> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	const now = new Date();
-	const today = now.toISOString().split('T')[0];
+	await withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		const now = new Date();
+		const today = now.toISOString().split('T')[0];
 
-	for (const chore of data.chores) {
-		if (chore.frequency !== frequency) continue;
+		for (const chore of data.chores) {
+			if (chore.frequency !== frequency) continue;
 
-		// Reset if it matches the frequency (daily resets every day, weekly on Sunday)
-		let shouldReset = false;
-		if (frequency === 'daily') {
-			shouldReset = Boolean(chore.completed && chore.dueDate && chore.dueDate !== today);
-		} else if (frequency === 'weekly' && now.getDay() === 0) {
-			// Sunday - reset weekly chores
-			shouldReset = chore.completed;
+			let shouldReset = false;
+			if (frequency === 'daily') {
+				shouldReset = Boolean(chore.completed && chore.dueDate && chore.dueDate !== today);
+			} else if (frequency === 'weekly' && now.getDay() === 0) {
+				shouldReset = chore.completed;
+			}
+
+			if (shouldReset) {
+				chore.completed = false;
+				chore.completedAt = undefined;
+				chore.completedBy = undefined;
+				chore.assignedTo = undefined;
+				chore.claimedAt = undefined;
+			}
+
+			if (chore.frequency === 'daily') {
+				chore.dueDate = today;
+			} else if (chore.frequency === 'weekly' && !chore.dueDate) {
+				const nextSunday = new Date(now);
+				nextSunday.setDate(now.getDate() + ((7 - now.getDay()) % 7));
+				chore.dueDate = nextSunday.toISOString().split('T')[0];
+			}
 		}
 
-		if (shouldReset) {
-			chore.completed = false;
-			chore.completedAt = undefined;
-			chore.completedBy = undefined;
-			chore.assignedTo = undefined;
-			chore.claimedAt = undefined;
-		}
-
-		// Update due dates for daily chores
-		if (chore.frequency === 'daily') {
-			chore.dueDate = today;
-		} else if (chore.frequency === 'weekly' && !chore.dueDate) {
-			const nextSunday = new Date(now);
-			nextSunday.setDate(now.getDate() + ((7 - now.getDay()) % 7));
-			chore.dueDate = nextSunday.toISOString().split('T')[0];
-		}
-	}
-
-	await saveFamilyData(data);
+		await writeFamilyData(data);
+	});
 }
