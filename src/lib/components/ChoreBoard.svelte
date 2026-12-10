@@ -4,7 +4,10 @@
 	import { family } from '$lib/stores/family.svelte';
 	import PinPad from './PinPad.svelte';
 
-	let { profileList }: { profileList?: Array<{ id: number; name: string }> } = $props();
+	let {
+		profileList,
+		timezone
+	}: { profileList?: Array<{ id: number; name: string }>; timezone?: string } = $props();
 
 	interface Chore {
 		id: number;
@@ -13,21 +16,33 @@
 		starReward: number;
 		frequency: 'once' | 'daily' | 'weekly';
 		dueTime?: string;
+		dueWeekday?: number;
+		dueDate?: string;
 		assignedTo?: number;
 		claimedAt?: number;
 		completed: boolean;
 		completedAt?: number;
 		completedBy?: number;
+		deadlineAt?: number;
+		overdue: boolean;
+		starsOnCompletion: number;
+		completionStarsAwarded?: number | null;
+		completionRecordId?: number;
 	}
 
-	type ChoreFields = Pick<Chore, 'name' | 'icon' | 'starReward' | 'frequency' | 'dueTime'>;
+	type ChoreFields = Pick<
+		Chore,
+		'name' | 'icon' | 'starReward' | 'frequency' | 'dueTime' | 'dueWeekday' | 'dueDate'
+	>;
 
 	const emptyChore = (): ChoreFields => ({
 		name: '',
 		icon: '🎯',
 		starReward: 10,
 		frequency: 'daily',
-		dueTime: ''
+		dueTime: '',
+		dueWeekday: 0,
+		dueDate: ''
 	});
 
 	let chores = $state<Chore[]>([]);
@@ -40,11 +55,30 @@
 	let choreForm = $state<ChoreFields>(emptyChore());
 	let claimSelections = $state<Record<number, number | ''>>({});
 	let unclaimTarget = $state<number | null>(null);
+	let undoTarget = $state<number | null>(null);
 	let pinLoading = $state(false);
 	let pinConfigured = $state(false);
 	let pinError = $state('Incorrect parental PIN. Try again.');
+	let historyOpen = $state(false);
+	let historyLoading = $state(false);
+	let historyData = $state<{
+		records: Array<{
+			id: number;
+			choreId: number;
+			choreName: string;
+			profileId: number;
+			completedAt: number;
+			starsAwarded: number | null;
+			reversedAt?: number;
+		}>;
+		totals: {
+			household: { completed: number; starsEarned: number };
+			profiles: Record<number, { completed: number; starsEarned: number }>;
+		};
+	} | null>(null);
 
 	const profiles = $derived(profileList ?? family.data.profiles ?? []);
+	const homeTimezone = $derived(timezone ?? family.data.timezone ?? 'UTC');
 	const availableChores = $derived(
 		chores.filter((chore) => !chore.completed && chore.assignedTo === undefined)
 	);
@@ -62,7 +96,11 @@
 		return typeof body?.message === 'string' ? body.message : fallback;
 	}
 
-	onMount(loadChores);
+	onMount(() => {
+		void loadChores();
+		const timer = setInterval(() => void loadChores(), 30_000);
+		return () => clearInterval(timer);
+	});
 
 	async function loadChores() {
 		loading = true;
@@ -91,7 +129,9 @@
 			icon: chore.icon,
 			starReward: chore.starReward,
 			frequency: chore.frequency,
-			dueTime: chore.dueTime ?? ''
+			dueTime: chore.dueTime ?? '',
+			dueWeekday: chore.dueWeekday ?? 0,
+			dueDate: chore.dueDate ?? ''
 		};
 		error = null;
 		showSettings = true;
@@ -144,9 +184,19 @@
 	}
 
 	async function beginUnclaim(choreId: number) {
-		unclaimTarget = choreId;
+		await beginPinAction('unclaim', choreId);
+	}
+
+	async function beginUndo(choreId: number) {
+		await beginPinAction('undo', choreId);
+	}
+
+	async function beginPinAction(action: 'unclaim' | 'undo', choreId: number) {
+		unclaimTarget = action === 'unclaim' ? choreId : null;
+		undoTarget = action === 'undo' ? choreId : null;
 		pinLoading = true;
 		error = null;
+		pinError = 'Incorrect parental PIN. Try again.';
 		try {
 			const response = await fetch('/api/pin');
 			if (!response.ok)
@@ -155,6 +205,7 @@
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Could not check parental PIN.';
 			unclaimTarget = null;
+			undoTarget = null;
 		} finally {
 			pinLoading = false;
 		}
@@ -180,6 +231,83 @@
 			pinError = cause instanceof Error ? cause.message : 'Could not unclaim chore.';
 			return false;
 		}
+	}
+
+	async function confirmUndo(pin: string): Promise<boolean> {
+		if (undoTarget === null) return false;
+		try {
+			const response = await fetch(`/api/chores/${undoTarget}/undo`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ pin })
+			});
+			if (!response.ok) {
+				pinError = await responseMessage(response, 'Could not undo completion.');
+				return false;
+			}
+			undoTarget = null;
+			notice = 'Completion reversed and the original claim restored.';
+			await loadChores();
+			if (historyOpen) await loadHistory();
+			return true;
+		} catch (cause) {
+			pinError = cause instanceof Error ? cause.message : 'Could not undo completion.';
+			return false;
+		}
+	}
+
+	async function loadHistory() {
+		historyLoading = true;
+		try {
+			const response = await fetch('/api/chores/history');
+			if (!response.ok)
+				throw new Error(await responseMessage(response, 'Could not load chore history.'));
+			historyData = await response.json();
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : 'Could not load chore history.';
+		} finally {
+			historyLoading = false;
+		}
+	}
+
+	async function toggleHistory() {
+		historyOpen = !historyOpen;
+		if (historyOpen) await loadHistory();
+	}
+
+	function formatDeadline(timestamp: number | undefined): string {
+		if (timestamp === undefined) return 'No deadline';
+		return new Intl.DateTimeFormat(undefined, {
+			timeZone: homeTimezone,
+			weekday: 'short',
+			month: 'short',
+			day: 'numeric',
+			hour: 'numeric',
+			minute: '2-digit'
+		}).format(timestamp * 1000);
+	}
+
+	function formatHistoryTime(timestamp: number): string {
+		return new Intl.DateTimeFormat(undefined, {
+			timeZone: homeTimezone,
+			year: 'numeric',
+			month: 'short',
+			day: 'numeric',
+			hour: 'numeric',
+			minute: '2-digit'
+		}).format(timestamp * 1000);
+	}
+
+	function dueScheduleLabel(chore: Chore): string | undefined {
+		if (chore.frequency === 'weekly' && chore.dueWeekday !== undefined) {
+			const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+			return `Every ${days[chore.dueWeekday]}${chore.dueTime ? ` at ${chore.dueTime}` : ''}`;
+		}
+		if (chore.frequency === 'once' && chore.dueDate) {
+			return `Due ${chore.dueDate}${chore.dueTime ? ` at ${chore.dueTime}` : ''}`;
+		}
+		if (chore.frequency === 'daily' && chore.dueTime) return `Due daily at ${chore.dueTime}`;
+		return undefined;
 	}
 
 	async function completeChore(choreId: number) {
@@ -217,7 +345,10 @@
 			<p class="subtitle">Claim a chore for a family member, then mark it done.</p>
 		</div>
 		<div class="header-actions">
-			<button class="secondary-btn" type="button" onclick={startAdd}
+			<button class="secondary-btn history-btn" type="button" onclick={toggleHistory}>
+				{historyOpen ? 'Hide history' : 'Chore history'}
+			</button>
+			<button class="secondary-btn add-chore-btn" type="button" onclick={startAdd}
 				><Plus size={18} /> Add chore</button
 			>
 			<button class="settings-btn" type="button" aria-label="Add chore" onclick={startAdd}>
@@ -273,6 +404,26 @@
 					<input type="time" bind:value={choreForm.dueTime} />
 				</label>
 			</div>
+			{#if choreForm.frequency === 'weekly'}
+				<label>
+					<span>Due weekday</span>
+					<select bind:value={choreForm.dueWeekday}>
+						<option value={0}>Sunday</option>
+						<option value={1}>Monday</option>
+						<option value={2}>Tuesday</option>
+						<option value={3}>Wednesday</option>
+						<option value={4}>Thursday</option>
+						<option value={5}>Friday</option>
+						<option value={6}>Saturday</option>
+					</select>
+				</label>
+			{/if}
+			{#if choreForm.frequency === 'once'}
+				<label>
+					<span>Due date (optional)</span>
+					<input type="date" bind:value={choreForm.dueDate} required={!!choreForm.dueTime} />
+				</label>
+			{/if}
 			<div class="form-actions">
 				<button class="primary-btn" type="submit" disabled={saving}>
 					{saving ? 'Saving…' : editingId === null ? 'Add chore' : 'Save changes'}
@@ -298,11 +449,13 @@
 							<span class="icon">{chore.icon}</span>
 							<div class="name-block">
 								<strong>{chore.name}</strong>
-								<span class="meta"
-									>⭐ {chore.starReward} · {chore.frequency}{chore.dueTime
-										? ` · ${chore.dueTime}`
-										: ''}</span
-								>
+								<span class="meta">⭐ {chore.starReward} · {chore.frequency}</span>
+								{#if dueScheduleLabel(chore)}
+									<span class="meta">{dueScheduleLabel(chore)}</span>
+								{/if}
+								{#if chore.deadlineAt}<span class="meta"
+										>Due {formatDeadline(chore.deadlineAt)}</span
+									>{/if}
 							</div>
 							<button
 								class="icon-btn"
@@ -360,8 +513,18 @@
 							<div class="name-block">
 								<strong>{chore.name}</strong>
 								<span class="meta"
-									>Claimed by {profileName(chore.assignedTo)} · ⭐ {chore.starReward}</span
+									>Claimed by {profileName(chore.assignedTo)} · ⭐ {chore.starsOnCompletion}{chore.overdue
+										? ' overdue reward'
+										: ''}</span
 								>
+								{#if dueScheduleLabel(chore)}
+									<span class="meta">{dueScheduleLabel(chore)}</span>
+								{/if}
+								{#if chore.deadlineAt}
+									<span class:overdue={chore.overdue} class="meta">
+										{chore.overdue ? 'Overdue · ' : 'Due '}{formatDeadline(chore.deadlineAt)}
+									</span>
+								{/if}
 							</div>
 							<button
 								class="icon-btn"
@@ -408,8 +571,13 @@
 							<div class="name-block">
 								<strong>{chore.name}</strong>
 								<span class="meta"
-									>Completed by {profileName(chore.completedBy ?? chore.assignedTo)} · ⭐ {chore.starReward}</span
-								>
+									>Completed by {profileName(chore.completedBy ?? chore.assignedTo)} ·
+									{#if chore.completionStarsAwarded === null}
+										award unknown
+									{:else}
+										⭐ {chore.completionStarsAwarded ?? chore.starReward}
+									{/if}
+								</span>
 							</div>
 							<button
 								class="icon-btn"
@@ -419,20 +587,85 @@
 							>
 								<Pencil size={17} />
 							</button>
+							<button
+								class="delete-btn"
+								type="button"
+								aria-label="Delete {chore.name}"
+								onclick={() => deleteChore(chore.id)}
+							>
+								<Trash2 size={18} />
+							</button>
+						</div>
+						<div class="chore-actions">
+							<button
+								class="secondary-btn undo-btn"
+								type="button"
+								onclick={() => beginUndo(chore.id)}
+							>
+								Undo completion
+							</button>
 						</div>
 					</article>
 				{/each}
 			</div>
 		</section>
 	</div>
+	{#if historyOpen}
+		<section class="history-panel" aria-label="Chore history">
+			<div class="form-heading">
+				<h3>Lifetime chore history</h3>
+				<button class="text-btn" type="button" onclick={loadHistory}>Refresh</button>
+			</div>
+			{#if historyLoading}
+				<p class="empty">Loading history…</p>
+			{:else if historyData}
+				<p class="history-total">
+					Household: {historyData.totals.household.completed} completions · ⭐ {historyData.totals
+						.household.starsEarned} net stars
+				</p>
+				<div class="history-profiles">
+					{#each profiles as profile (profile.id)}
+						<p>
+							{profile.name}: {historyData.totals.profiles[profile.id]?.completed ?? 0} completions ·
+							⭐ {historyData.totals.profiles[profile.id]?.starsEarned ?? 0}
+						</p>
+					{/each}
+				</div>
+				{#if historyData.records.length === 0}<p class="empty">
+						No saved completion history yet.
+					</p>{/if}
+				<ul class="history-list">
+					{#each historyData.records as record (record.id)}
+						<li>
+							<span
+								><strong>{record.choreName}</strong> · {profileName(record.profileId)} · {formatHistoryTime(
+									record.completedAt
+								)}</span
+							>
+							<span>
+								{#if record.starsAwarded === null}
+									Award unknown
+								{:else}
+									{record.reversedAt ? 'Undone' : `+${record.starsAwarded} stars`}
+								{/if}
+							</span>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
+	{/if}
 </div>
 
-{#if unclaimTarget !== null}
+{#if unclaimTarget !== null || undoTarget !== null}
 	<div
 		class="modal-backdrop"
 		role="presentation"
 		onclick={(event) => {
-			if (event.target === event.currentTarget) unclaimTarget = null;
+			if (event.target === event.currentTarget) {
+				unclaimTarget = null;
+				undoTarget = null;
+			}
 		}}
 	>
 		<dialog open class="pin-modal" aria-modal="true" aria-labelledby="unclaim-title">
@@ -440,7 +673,10 @@
 				class="icon-btn modal-close"
 				type="button"
 				aria-label="Cancel unclaim"
-				onclick={() => (unclaimTarget = null)}
+				onclick={() => {
+					unclaimTarget = null;
+					undoTarget = null;
+				}}
 			>
 				<X size={18} />
 			</button>
@@ -451,13 +687,19 @@
 				<p>Set a parental PIN in Settings &gt; Parental lock before unclaiming chores.</p>
 				<a class="primary-btn" href="/settings">Open Settings</a>
 			{:else}
-				<h2 id="unclaim-title">Confirm unclaim</h2>
-				<p>This release will be recorded in chore activity.</p>
+				<h2 id="unclaim-title">
+					{undoTarget !== null ? 'Confirm undo completion' : 'Confirm unclaim'}
+				</h2>
+				<p>
+					This {undoTarget !== null ? 'correction' : 'release'} will be recorded in chore activity.
+				</p>
 				<PinPad
 					title="Parental approval"
-					subtitle="Enter the parental PIN to release this chore"
+					subtitle={undoTarget !== null
+						? 'Enter the parental PIN to reverse the award'
+						: 'Enter the parental PIN to release this chore'}
 					errorMessage={pinError}
-					onComplete={confirmUnclaim}
+					onComplete={undoTarget !== null ? confirmUndo : confirmUnclaim}
 				/>
 			{/if}
 		</dialog>
@@ -650,6 +892,54 @@
 		gap: var(--space-5);
 	}
 
+	.history-panel {
+		margin-top: var(--space-5);
+		padding: var(--space-4);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-elevated);
+	}
+
+	.history-panel h3 {
+		margin: 0;
+	}
+
+	.history-total {
+		font-weight: var(--weight-semibold);
+	}
+
+	.history-profiles {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0 var(--space-4);
+		color: var(--color-text-secondary);
+	}
+
+	.history-profiles p {
+		margin: 0 0 var(--space-2);
+	}
+
+	.history-list {
+		display: grid;
+		gap: 8px;
+		padding-left: 20px;
+	}
+
+	.history-list li {
+		display: flex;
+		justify-content: space-between;
+		gap: var(--space-3);
+	}
+
+	.overdue {
+		color: #b42318;
+		font-weight: var(--weight-semibold);
+	}
+
+	.undo-btn {
+		width: 100%;
+	}
+
 	.chore-section > h3 {
 		display: flex;
 		align-items: center;
@@ -774,8 +1064,13 @@
 			padding: var(--space-3);
 		}
 
-		.header-actions > .secondary-btn {
+		.header-actions > .add-chore-btn {
 			display: none;
+		}
+
+		.history-btn {
+			padding: 8px;
+			font-size: var(--text-sm);
 		}
 
 		.settings-btn {

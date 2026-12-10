@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { DATA_DIR } from './paths';
 import { atomicWriteFile } from './atomicWrite';
 import { loadConfig } from './config';
+import { choreDeadline, chorePeriodStart, sameLocalDay } from './choreSchedule';
 
 const MealSchema = z.object({
 	id: z.number().int(),
@@ -80,7 +81,7 @@ const RecipeSchema = z.object({
 
 const StarBalanceSchema = z.object({
 	profileId: z.number().int(),
-	stars: z.number().int().min(0)
+	stars: z.number().int().min(-1_000_000_000)
 });
 
 const RewardClaimSchema = z.object({
@@ -99,31 +100,78 @@ const ChoreSchema = z.object({
 	icon: z.string().max(8).default('🎯'),
 	starReward: z.number().int().min(1).max(100),
 	frequency: z.enum(['once', 'daily', 'weekly']).default('daily'),
-	dueTime: z.string().optional(), // HH:MM format (e.g. "7:00 PM")
-	dueDate: z.string().optional(), // YYYY-MM-DD for weekly chores
+	dueTime: z.string().optional(),
+	dueWeekday: z.number().int().min(0).max(6).optional(),
+	dueDate: z.string().optional(),
+	periodKey: z.string().optional(),
 	assignedTo: z.number().int().optional(), // Profile ID who claimed it
 	claimedAt: z.number().int().optional(), // unix seconds
 	completed: z.boolean().default(false),
 	completedAt: z.number().int().optional(),
-	completedBy: z.number().int().optional() // Profile ID who completed it
+	completedBy: z.number().int().optional(), // Profile ID who completed it
+	completionRecordId: z.number().int().optional()
 });
 
 const ChoreActivitySchema = z.object({
 	id: z.number().int(),
 	choreId: z.number().int(),
 	choreName: z.string().max(120),
-	previousAssigneeId: z.number().int(),
+	action: z.enum(['unclaim', 'undo_completion']).default('unclaim'),
+	previousAssigneeId: z.number().int().optional(),
+	completionRecordId: z.number().int().optional(),
+	starsReversed: z.number().int().optional(),
 	timestamp: z.number().int(),
 	authorization: z.literal('parental_pin')
 });
 
-export const EditableChoreSchema = z.object({
-	name: z.string().trim().min(1).max(120),
-	icon: z.string().max(8).default('🎯'),
-	starReward: z.number().int().min(1).max(100),
-	frequency: z.enum(['once', 'daily', 'weekly']).default('daily'),
-	dueTime: z.union([z.literal(''), z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)]).optional()
+const CompletionRecordSchema = z.object({
+	id: z.number().int(),
+	choreId: z.number().int(),
+	choreName: z.string().max(120),
+	profileId: z.number().int(),
+	claimedAt: z.number().int().optional(),
+	completedAt: z.number().int(),
+	starsAwarded: z.number().int().min(0).nullable(),
+	reversedAt: z.number().int().optional()
 });
+
+export const EditableChoreSchema = z
+	.object({
+		name: z.string().trim().min(1).max(120),
+		icon: z.string().max(8).default('🎯'),
+		starReward: z.number().int().min(1).max(100),
+		frequency: z.enum(['once', 'daily', 'weekly']).default('daily'),
+		dueTime: z.union([z.literal(''), z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)]).optional(),
+		dueWeekday: z.number().int().min(0).max(6).optional(),
+		dueDate: z
+			.union([
+				z.literal(''),
+				z
+					.string()
+					.regex(/^\d{4}-\d{2}-\d{2}$/)
+					.refine((value) => {
+						const date = new Date(`${value}T00:00:00.000Z`);
+						return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
+					}, 'Enter a valid due date.')
+			])
+			.optional()
+	})
+	.superRefine((chore, context) => {
+		if (chore.frequency === 'weekly' && chore.dueWeekday === undefined) {
+			context.addIssue({
+				code: 'custom',
+				path: ['dueWeekday'],
+				message: 'Choose a due weekday for weekly chores.'
+			});
+		}
+		if (chore.frequency === 'once' && chore.dueTime && !chore.dueDate) {
+			context.addIssue({
+				code: 'custom',
+				path: ['dueDate'],
+				message: 'A once chore with a due time needs a due date.'
+			});
+		}
+	});
 
 const RewardSchema = z.object({
 	id: z.number().int(),
@@ -144,12 +192,14 @@ export const FamilyDataSchema = z.object({
 	rewardClaims: z.array(RewardClaimSchema).max(1000).default([]),
 	rewards: z.array(RewardSchema).max(50).default([]),
 	chores: z.array(ChoreSchema).max(100).default([]),
-	choreActivity: z.array(ChoreActivitySchema).max(10_000).default([])
+	choreActivity: z.array(ChoreActivitySchema).default([]),
+	choreCompletions: z.array(CompletionRecordSchema).default([])
 });
 
 export type FamilyDataPersist = z.infer<typeof FamilyDataSchema>;
 export type EditableChore = z.infer<typeof EditableChoreSchema>;
 export type ChoreActivity = z.infer<typeof ChoreActivitySchema>;
+export type ChoreCompletion = z.infer<typeof CompletionRecordSchema>;
 
 const FILE = path.join(DATA_DIR, 'family-data.json');
 
@@ -179,40 +229,31 @@ function withFamilyDataWriteLock<T>(operation: () => Promise<T>): Promise<T> {
 
 function preserveProtectedChoreState(
 	incoming: FamilyDataPersist,
-	current: FamilyDataPersist | null
+	current: FamilyDataPersist | null,
+	options: SaveFamilyDataOptions
 ): FamilyDataPersist {
-	if (!current) return { ...incoming, choreActivity: [] };
-	const chores = incoming.chores.map((chore) => {
-		const previous = current.chores.find((candidate) => candidate.id === chore.id);
-		if (!previous) return chore;
-		return {
-			...chore,
-			assignedTo: previous.assignedTo,
-			claimedAt: previous.claimedAt,
-			completed: previous.completed,
-			completedAt: previous.completedAt,
-			completedBy: previous.completedBy
-		};
-	});
-	for (const previous of current.chores) {
-		if (
-			(previous.assignedTo !== undefined || previous.completed) &&
-			!chores.some((chore) => chore.id === previous.id)
-		) {
-			chores.push(previous);
-		}
-	}
+	if (!current || options.allowChoreStateReset) return incoming;
 	return {
 		...incoming,
-		chores,
-		choreActivity: current.choreActivity
+		chores: current.chores,
+		stars: options.preserveStars === false ? incoming.stars : current.stars,
+		choreActivity: current.choreActivity,
+		choreCompletions: current.choreCompletions
 	};
 }
 
-export async function saveFamilyData(data: FamilyDataPersist): Promise<void> {
+export interface SaveFamilyDataOptions {
+	preserveStars?: boolean;
+	allowChoreStateReset?: boolean;
+}
+
+export async function saveFamilyData(
+	data: FamilyDataPersist,
+	options: SaveFamilyDataOptions = { preserveStars: true }
+): Promise<void> {
 	const validated = FamilyDataSchema.parse(data);
 	await withFamilyDataWriteLock(async () => {
-		const protectedData = preserveProtectedChoreState(validated, await loadFamilyData());
+		const protectedData = preserveProtectedChoreState(validated, await loadFamilyData(), options);
 		await writeFamilyData(FamilyDataSchema.parse(protectedData));
 	});
 }
@@ -237,7 +278,8 @@ export function emptyData(): FamilyDataPersist {
 		rewardClaims: [],
 		rewards: [],
 		chores: [],
-		choreActivity: []
+		choreActivity: [],
+		choreCompletions: []
 	};
 }
 
@@ -324,15 +366,17 @@ export async function removeTask(id: number): Promise<boolean> {
 /** Add stars to a profile's balance (e.g. a completed routine). Creates the
  *  balance row if this is their first. Returns the new total. */
 export async function awardStars(profileId: number, amount: number): Promise<number> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	let balance = data.stars.find((s) => s.profileId === profileId);
-	if (!balance) {
-		balance = { profileId, stars: 0 };
-		data.stars.push(balance);
-	}
-	balance.stars += amount;
-	await saveFamilyData(data);
-	return balance.stars;
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		let balance = data.stars.find((s) => s.profileId === profileId);
+		if (!balance) {
+			balance = { profileId, stars: 0 };
+			data.stars.push(balance);
+		}
+		balance.stars += amount;
+		await writeFamilyData(data);
+		return balance.stars;
+	});
 }
 
 /** Create or edit a reward on the ladder (phone companion / desktop). */
@@ -368,24 +412,26 @@ export async function removeReward(id: number): Promise<boolean> {
  *  mirrors family.svelte.ts's claimReward for the desktop). Returns false if
  *  the reward doesn't exist or the balance can't cover it. */
 export async function claimReward(rewardId: number, profileId: number): Promise<boolean> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	const reward = data.rewards.find((r) => r.id === rewardId);
-	if (!reward) return false;
-	const balance = data.stars.find((s) => s.profileId === profileId);
-	if (!balance || balance.stars < reward.starCost) return false;
-	balance.stars -= reward.starCost;
-	const id = data.rewardClaims.reduce((m, x) => Math.max(m, x.id), 0) + 1;
-	data.rewardClaims.push({
-		id,
-		rewardId,
-		profileId,
-		rewardName: reward.name,
-		icon: reward.icon,
-		starCost: reward.starCost,
-		ts: Date.now()
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		const reward = data.rewards.find((r) => r.id === rewardId);
+		if (!reward) return false;
+		const balance = data.stars.find((s) => s.profileId === profileId);
+		if (!balance || balance.stars < reward.starCost) return false;
+		balance.stars -= reward.starCost;
+		const id = data.rewardClaims.reduce((m, x) => Math.max(m, x.id), 0) + 1;
+		data.rewardClaims.push({
+			id,
+			rewardId,
+			profileId,
+			rewardName: reward.name,
+			icon: reward.icon,
+			starCost: reward.starCost,
+			ts: Date.now()
+		});
+		await writeFamilyData(data);
+		return true;
 	});
-	await saveFamilyData(data);
-	return true;
 }
 
 /** Toggle a task's done state (phone companion). Returns false if no task. */
@@ -453,10 +499,64 @@ export async function removeRecipe(id: number): Promise<boolean> {
 
 // --- Chores ---
 
+export interface ChoreBoardItem extends ChoreInput {
+	deadlineAt?: number;
+	overdue: boolean;
+	starsOnCompletion: number;
+	completionStarsAwarded?: number | null;
+}
+
+function resetChoreOccurrence(chore: ChoreInput, periodKey: string): void {
+	chore.assignedTo = undefined;
+	chore.claimedAt = undefined;
+	chore.completed = false;
+	chore.completedAt = undefined;
+	chore.completedBy = undefined;
+	chore.completionRecordId = undefined;
+	chore.periodKey = periodKey;
+}
+
+function normalizeOccurrences(data: FamilyDataPersist, nowMs: number, timeZone: string): boolean {
+	let changed = false;
+	for (const chore of data.chores) {
+		if (chore.frequency === 'once') continue;
+		const period = chorePeriodStart(chore.frequency, chore.dueWeekday, nowMs, timeZone);
+		if (!chore.periodKey) {
+			const previousTimestamp = chore.completedAt ?? chore.claimedAt;
+			const previousPeriod =
+				previousTimestamp === undefined
+					? period.key
+					: chorePeriodStart(chore.frequency, chore.dueWeekday, previousTimestamp * 1000, timeZone)
+							.key;
+			if (previousPeriod !== period.key) resetChoreOccurrence(chore, period.key);
+			else chore.periodKey = period.key;
+			changed = true;
+		} else if (chore.periodKey !== period.key) {
+			resetChoreOccurrence(chore, period.key);
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+function boardItem(chore: ChoreInput, nowMs: number, timeZone: string): ChoreBoardItem {
+	const deadlineAt = choreDeadline(chore, nowMs, timeZone);
+	const overdue = deadlineAt !== undefined && Math.floor(nowMs / 1000) > deadlineAt;
+	return {
+		...chore,
+		deadlineAt,
+		overdue,
+		starsOnCompletion: overdue ? Math.ceil(chore.starReward / 2) : chore.starReward
+	};
+}
+
 /** Create or update a chore. */
 export async function upsertChore(c: ChoreInput): Promise<ChoreInput> {
 	return withFamilyDataWriteLock(async () => {
+		const config = await loadConfig();
+		const nowMs = Date.now();
 		const data = (await loadFamilyData()) ?? emptyData();
+		normalizeOccurrences(data, nowMs, config.family.timezone);
 		if (c.id && c.id > 0) {
 			const i = data.chores.findIndex((x) => x.id === c.id);
 			if (i >= 0) {
@@ -466,14 +566,20 @@ export async function upsertChore(c: ChoreInput): Promise<ChoreInput> {
 					claimedAt: data.chores[i].claimedAt,
 					completed: data.chores[i].completed,
 					completedAt: data.chores[i].completedAt,
-					completedBy: data.chores[i].completedBy
+					completedBy: data.chores[i].completedBy,
+					completionRecordId: data.chores[i].completionRecordId,
+					periodKey: data.chores[i].periodKey
 				});
 				await writeFamilyData(data);
 				return data.chores[i];
 			}
 		}
 		const id = data.chores.reduce((m, x) => Math.max(m, x.id), 0) + 1;
-		const chore = ChoreSchema.parse({ ...c, id });
+		const periodKey =
+			c.frequency === 'once'
+				? undefined
+				: chorePeriodStart(c.frequency, c.dueWeekday, nowMs, config.family.timezone).key;
+		const chore = ChoreSchema.parse({ ...c, id, periodKey });
 		data.chores.push(chore);
 		await writeFamilyData(data);
 		return chore;
@@ -489,16 +595,41 @@ export class ChoreActionError extends Error {
 	}
 }
 
-/** Get all chores. */
-export async function getAllChores(): Promise<ChoreInput[]> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	return data.chores;
+/** Normalize missed rollovers before returning the chores currently on the board. */
+export async function getAllChores(): Promise<ChoreBoardItem[]> {
+	return withFamilyDataWriteLock(async () => {
+		const config = await loadConfig();
+		const nowMs = Date.now();
+		const data = (await loadFamilyData()) ?? emptyData();
+		if (normalizeOccurrences(data, nowMs, config.family.timezone)) await writeFamilyData(data);
+		return data.chores
+			.filter(
+				(chore) =>
+					chore.frequency !== 'once' ||
+					!chore.completedAt ||
+					sameLocalDay(chore.completedAt, nowMs, config.family.timezone)
+			)
+			.map((chore) => ({
+				...boardItem(chore, nowMs, config.family.timezone),
+				completionStarsAwarded:
+					chore.completionRecordId === undefined
+						? undefined
+						: data.choreCompletions.find((record) => record.id === chore.completionRecordId)
+								?.starsAwarded
+			}));
+	});
 }
 
 /** Get a chore by id. */
 export async function getChoreById(id: number): Promise<ChoreInput | null> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	return data.chores.find((c) => c.id === id) ?? null;
+	return withFamilyDataWriteLock(async () => {
+		const config = await loadConfig();
+		const data = (await loadFamilyData()) ?? emptyData();
+		normalizeOccurrences(data, Date.now(), config.family.timezone);
+		const chore = data.chores.find((candidate) => candidate.id === id);
+		if (chore) await writeFamilyData(data);
+		return chore ?? null;
+	});
 }
 
 /** Claim a chore for a profile. */
@@ -509,6 +640,7 @@ export async function claimChore(choreId: number, profileId: number): Promise<Ch
 			throw new ChoreActionError('Choose a valid family member.', 400);
 		}
 		const data = (await loadFamilyData()) ?? emptyData();
+		normalizeOccurrences(data, Date.now(), config.family.timezone);
 		const chore = data.chores.find((c) => c.id === choreId);
 		if (!chore) return null;
 		if (chore.assignedTo !== undefined || chore.completed) {
@@ -524,7 +656,10 @@ export async function claimChore(choreId: number, profileId: number): Promise<Ch
 /** Unclaim a chore. */
 export async function unclaimChore(choreId: number): Promise<ChoreInput | null> {
 	return withFamilyDataWriteLock(async () => {
+		const config = await loadConfig();
+		const nowMs = Date.now();
 		const data = (await loadFamilyData()) ?? emptyData();
+		normalizeOccurrences(data, nowMs, config.family.timezone);
 		const chore = data.chores.find((c) => c.id === choreId);
 		if (!chore) return null;
 		if (chore.assignedTo === undefined || chore.completed) {
@@ -536,8 +671,9 @@ export async function unclaimChore(choreId: number): Promise<ChoreInput | null> 
 			id: activityId,
 			choreId,
 			choreName: chore.name,
+			action: 'unclaim',
 			previousAssigneeId,
-			timestamp: Math.floor(Date.now() / 1000),
+			timestamp: Math.floor(nowMs / 1000),
 			authorization: 'parental_pin'
 		});
 		chore.assignedTo = undefined;
@@ -552,7 +688,10 @@ export async function completeChore(
 	choreId: number
 ): Promise<{ chore: ChoreInput; starsAwarded: number } | null> {
 	return withFamilyDataWriteLock(async () => {
+		const config = await loadConfig();
+		const nowMs = Date.now();
 		const data = (await loadFamilyData()) ?? emptyData();
+		normalizeOccurrences(data, nowMs, config.family.timezone);
 		const chore = data.chores.find((c) => c.id === choreId);
 		if (!chore) return null;
 		if (chore.assignedTo === undefined) {
@@ -562,16 +701,33 @@ export async function completeChore(
 			throw new ChoreActionError('This chore is already completed.', 409);
 		}
 		chore.completed = true;
-		chore.completedAt = Math.floor(Date.now() / 1000);
+		chore.completedAt = Math.floor(nowMs / 1000);
 		chore.completedBy = chore.assignedTo;
+		const deadlineAt = choreDeadline(chore, nowMs, config.family.timezone);
+		const starsAwarded =
+			deadlineAt === undefined || chore.completedAt <= deadlineAt
+				? chore.starReward
+				: Math.ceil(chore.starReward / 2);
 		let balance = data.stars.find((star) => star.profileId === chore.assignedTo);
 		if (!balance) {
 			balance = { profileId: chore.assignedTo, stars: 0 };
 			data.stars.push(balance);
 		}
-		balance.stars += chore.starReward;
+		balance.stars += starsAwarded;
+		const completionRecordId =
+			data.choreCompletions.reduce((max, record) => Math.max(max, record.id), 0) + 1;
+		data.choreCompletions.push({
+			id: completionRecordId,
+			choreId,
+			choreName: chore.name,
+			profileId: chore.assignedTo,
+			claimedAt: chore.claimedAt,
+			completedAt: chore.completedAt,
+			starsAwarded
+		});
+		chore.completionRecordId = completionRecordId;
 		await writeFamilyData(data);
-		return { chore, starsAwarded: chore.starReward };
+		return { chore, starsAwarded };
 	});
 }
 
@@ -581,12 +737,102 @@ export async function updateChore(
 	fields: EditableChore
 ): Promise<ChoreInput | null> {
 	return withFamilyDataWriteLock(async () => {
+		const config = await loadConfig();
+		const nowMs = Date.now();
 		const data = (await loadFamilyData()) ?? emptyData();
+		normalizeOccurrences(data, nowMs, config.family.timezone);
 		const chore = data.chores.find((c) => c.id === choreId);
 		if (!chore) return null;
-		Object.assign(chore, EditableChoreSchema.parse(fields));
+		const updated = EditableChoreSchema.parse(fields);
+		Object.assign(chore, {
+			...updated,
+			dueTime: updated.dueTime || undefined,
+			dueDate: updated.dueDate || undefined,
+			dueWeekday: updated.frequency === 'weekly' ? updated.dueWeekday : undefined,
+			periodKey:
+				updated.frequency === 'once'
+					? undefined
+					: chorePeriodStart(
+							updated.frequency,
+							updated.frequency === 'weekly' ? updated.dueWeekday : undefined,
+							nowMs,
+							config.family.timezone
+						).key
+		});
 		await writeFamilyData(data);
 		return chore;
+	});
+}
+
+export async function undoChoreCompletion(
+	choreId: number
+): Promise<{ chore: ChoreInput; starsReversed: number } | null> {
+	return withFamilyDataWriteLock(async () => {
+		const config = await loadConfig();
+		const nowMs = Date.now();
+		const data = (await loadFamilyData()) ?? emptyData();
+		normalizeOccurrences(data, nowMs, config.family.timezone);
+		const chore = data.chores.find((candidate) => candidate.id === choreId);
+		if (!chore) return null;
+		if (!chore.completed) throw new ChoreActionError('This chore is not completed.', 409);
+		if (
+			chore.frequency === 'once' &&
+			chore.completedAt &&
+			!sameLocalDay(chore.completedAt, nowMs, config.family.timezone)
+		) {
+			throw new ChoreActionError('This completion is no longer visible and cannot be undone.', 409);
+		}
+		if (!chore.completionRecordId) {
+			throw new ChoreActionError(
+				'This older completion has no saved award amount, so it cannot be safely undone.',
+				409
+			);
+		}
+		const completion = data.choreCompletions.find(
+			(record) => record.id === chore.completionRecordId && record.choreId === choreId
+		);
+		if (!completion) {
+			throw new ChoreActionError(
+				'This older completion has no saved award amount, so it cannot be safely undone.',
+				409
+			);
+		}
+		if (completion.starsAwarded === null) {
+			throw new ChoreActionError(
+				'The original award is unknown, so this completion cannot be safely undone.',
+				409
+			);
+		}
+		if (completion.reversedAt !== undefined) {
+			throw new ChoreActionError('This completion award was already reversed.', 409);
+		}
+		let balance = data.stars.find((star) => star.profileId === completion.profileId);
+		if (!balance) {
+			balance = { profileId: completion.profileId, stars: 0 };
+			data.stars.push(balance);
+		}
+
+		balance.stars -= completion.starsAwarded;
+		completion.reversedAt = Math.floor(nowMs / 1000);
+		chore.completed = false;
+		chore.completedAt = undefined;
+		chore.completedBy = undefined;
+		chore.completionRecordId = undefined;
+		chore.assignedTo = completion.profileId;
+		chore.claimedAt = completion.claimedAt;
+		const activityId = data.choreActivity.reduce((max, entry) => Math.max(max, entry.id), 0) + 1;
+		data.choreActivity.push({
+			id: activityId,
+			choreId,
+			choreName: completion.choreName,
+			action: 'undo_completion',
+			completionRecordId: completion.id,
+			starsReversed: completion.starsAwarded,
+			timestamp: completion.reversedAt,
+			authorization: 'parental_pin'
+		});
+		await writeFamilyData(data);
+		return { chore, starsReversed: completion.starsAwarded };
 	});
 }
 
@@ -604,11 +850,16 @@ export async function deleteChore(choreId: number): Promise<boolean> {
 
 // --- Chore History/Completion Tracking ---
 
-export async function getChoreHistory(choreId: number, days: number = 30): Promise<ChoreInput[]> {
+export async function getChoreHistory(
+	choreId: number,
+	days: number = 30
+): Promise<ChoreCompletion[]> {
 	const data = (await loadFamilyData()) ?? emptyData();
 	const now = Math.floor(Date.now() / 1000);
 	const cutoff = now - days * 86_400;
-	return data.chores.filter((c) => c.id === choreId && c.completedAt && c.completedAt >= cutoff);
+	return data.choreCompletions.filter(
+		(completion) => completion.choreId === choreId && completion.completedAt >= cutoff
+	);
 }
 
 export interface ChoreStats {
@@ -660,39 +911,36 @@ export async function getAllChoreStats(): Promise<Record<number, ChoreStats>> {
 	return stats;
 }
 
-export async function resetCompletedChores(frequency: 'daily' | 'weekly'): Promise<void> {
+export async function getChoreLifetimeHistory() {
+	const [config, data] = await Promise.all([loadConfig(), loadFamilyData()]);
+	const records = (data ?? emptyData()).choreCompletions
+		.slice()
+		.sort((a, b) => b.completedAt - a.completedAt);
+	const totals: Record<number, { completed: number; starsEarned: number }> = {};
+	for (const profile of config.profiles) {
+		totals[profile.id] = { completed: 0, starsEarned: 0 };
+	}
+	const household = { completed: 0, starsEarned: 0 };
+	for (const record of records) {
+		const netStars =
+			record.starsAwarded === null || record.reversedAt !== undefined ? 0 : record.starsAwarded;
+		const profileTotal = totals[record.profileId] ?? { completed: 0, starsEarned: 0 };
+		profileTotal.completed += record.reversedAt === undefined ? 1 : 0;
+		profileTotal.starsEarned += netStars;
+		totals[record.profileId] = profileTotal;
+		household.completed += record.reversedAt === undefined ? 1 : 0;
+		household.starsEarned += netStars;
+	}
+	return {
+		records,
+		totals: { household, profiles: totals }
+	};
+}
+
+export async function resetCompletedChores(_frequency: 'daily' | 'weekly'): Promise<void> {
 	await withFamilyDataWriteLock(async () => {
+		const config = await loadConfig();
 		const data = (await loadFamilyData()) ?? emptyData();
-		const now = new Date();
-		const today = now.toISOString().split('T')[0];
-
-		for (const chore of data.chores) {
-			if (chore.frequency !== frequency) continue;
-
-			let shouldReset = false;
-			if (frequency === 'daily') {
-				shouldReset = Boolean(chore.completed && chore.dueDate && chore.dueDate !== today);
-			} else if (frequency === 'weekly' && now.getDay() === 0) {
-				shouldReset = chore.completed;
-			}
-
-			if (shouldReset) {
-				chore.completed = false;
-				chore.completedAt = undefined;
-				chore.completedBy = undefined;
-				chore.assignedTo = undefined;
-				chore.claimedAt = undefined;
-			}
-
-			if (chore.frequency === 'daily') {
-				chore.dueDate = today;
-			} else if (chore.frequency === 'weekly' && !chore.dueDate) {
-				const nextSunday = new Date(now);
-				nextSunday.setDate(now.getDate() + ((7 - now.getDay()) % 7));
-				chore.dueDate = nextSunday.toISOString().split('T')[0];
-			}
-		}
-
-		await writeFamilyData(data);
+		if (normalizeOccurrences(data, Date.now(), config.family.timezone)) await writeFamilyData(data);
 	});
 }

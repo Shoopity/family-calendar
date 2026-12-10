@@ -1320,7 +1320,7 @@
 		{/if}
 
 		{#if tab === 'chores'}
-			<ChoreBoard profileList={data.profiles} />
+			<ChoreBoard profileList={data.profiles} timezone={data.timezone} />
 		{/if}
 
 		<div class="tabbarslot">
