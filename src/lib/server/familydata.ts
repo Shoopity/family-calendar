@@ -11,6 +11,7 @@ import { DATA_DIR } from './paths';
 import { atomicWriteFile } from './atomicWrite';
 import { loadConfig } from './config';
 import { choreDeadline, chorePeriodStart, sameLocalDay } from './choreSchedule';
+import { RECIPE_CATALOG, RECIPE_CATEGORIES } from '$lib/recipeCatalog';
 
 const MealSchema = z.object({
 	id: z.number().int(),
@@ -76,8 +77,10 @@ const RecipeSchema = z.object({
 	sourceUrl: z.string().max(500).optional(),
 	image: z.string().max(1000).optional(),
 	cuisine: z.string().max(40).optional(),
-	category: z.string().max(40).optional()
+	category: z.string().trim().min(1).max(40).optional(),
+	blurb: z.string().max(500).optional()
 });
+const RecipeCategorySchema = z.string().trim().min(1).max(40);
 
 const StarBalanceSchema = z.object({
 	profileId: z.number().int(),
@@ -181,34 +184,108 @@ const RewardSchema = z.object({
 	icon: z.string().max(8).default('🎁')
 });
 
-export const FamilyDataSchema = z.object({
-	meals: z.array(MealSchema).max(200),
-	lists: z.array(ListSchema).max(50),
-	localEvents: z.array(LocalEventSchema).max(500).default([]),
-	localCalendars: z.array(LocalCalendarSchema).max(20).default([]),
-	tasks: z.array(TaskSchema).max(500).default([]),
-	recipes: z.array(RecipeSchema).max(200).default([]),
-	stars: z.array(StarBalanceSchema).max(50).default([]),
-	rewardClaims: z.array(RewardClaimSchema).max(1000).default([]),
-	rewards: z.array(RewardSchema).max(50).default([]),
-	chores: z.array(ChoreSchema).max(100).default([]),
-	choreActivity: z.array(ChoreActivitySchema).default([]),
-	choreCompletions: z.array(CompletionRecordSchema).default([])
-});
+export const FamilyDataSchema = z
+	.object({
+		meals: z.array(MealSchema).max(200),
+		lists: z.array(ListSchema).max(50),
+		localEvents: z.array(LocalEventSchema).max(500).default([]),
+		localCalendars: z.array(LocalCalendarSchema).max(20).default([]),
+		tasks: z.array(TaskSchema).max(500).default([]),
+		recipes: z.array(RecipeSchema).max(200).default([]),
+		stars: z.array(StarBalanceSchema).max(50).default([]),
+		rewardClaims: z.array(RewardClaimSchema).max(1000).default([]),
+		rewards: z.array(RewardSchema).max(50).default([]),
+		chores: z.array(ChoreSchema).max(100).default([]),
+		choreActivity: z.array(ChoreActivitySchema).default([]),
+		choreCompletions: z.array(CompletionRecordSchema).default([]),
+		recipeCategories: z.array(RecipeCategorySchema).max(100).default([]),
+		recipeCatalogSeeded: z.boolean().default(false)
+	})
+	.superRefine((data, context) => {
+		const unique = new Set<string>();
+		for (const [index, category] of data.recipeCategories.entries()) {
+			const key = category.trim().toLocaleLowerCase();
+			if (unique.has(key)) {
+				context.addIssue({
+					code: 'custom',
+					path: ['recipeCategories', index],
+					message: 'Recipe category names must be unique.'
+				});
+			}
+			unique.add(key);
+		}
+	});
 
 export type FamilyDataPersist = z.infer<typeof FamilyDataSchema>;
 export type EditableChore = z.infer<typeof EditableChoreSchema>;
 export type ChoreActivity = z.infer<typeof ChoreActivitySchema>;
 export type ChoreCompletion = z.infer<typeof CompletionRecordSchema>;
+export type RecipeCategory = z.infer<typeof RecipeCategorySchema>;
 
 const FILE = path.join(DATA_DIR, 'family-data.json');
 
 export async function loadFamilyData(): Promise<FamilyDataPersist | null> {
 	try {
-		return FamilyDataSchema.parse(JSON.parse(await fsp.readFile(FILE, 'utf8')));
+		const raw = await fsp.readFile(FILE, 'utf8').catch((cause: NodeJS.ErrnoException) => {
+			if (cause.code === 'ENOENT') return null;
+			throw cause;
+		});
+		const data = raw
+			? FamilyDataSchema.parse(JSON.parse(raw))
+			: { ...emptyData(), recipeCatalogSeeded: false };
+		if (data.recipeCatalogSeeded) return data;
+		const migrated = seedRecipeCatalog(data);
+		await writeFamilyData(migrated);
+		return migrated;
 	} catch {
 		return null;
 	}
+}
+
+function seedRecipeCatalog(data: FamilyDataPersist): FamilyDataPersist {
+	const recipes = data.recipes.map((recipe) =>
+		recipe.category?.trim().toLocaleLowerCase() === 'uncategorized'
+			? { ...recipe, category: undefined }
+			: { ...recipe }
+	);
+	let nextId = recipes.reduce((max, recipe) => Math.max(max, recipe.id), 0) + 1;
+	for (const starter of RECIPE_CATALOG) {
+		if (recipes.some((recipe) => recipe.sourceUrl === starter.sourceUrl)) continue;
+		recipes.push({
+			id: nextId++,
+			name: starter.name,
+			emoji: starter.emoji,
+			cuisine: starter.cuisine,
+			category: starter.category,
+			sourceUrl: starter.sourceUrl,
+			blurb: starter.blurb,
+			ingredients: [],
+			steps: []
+		});
+	}
+	const categories = [...data.recipeCategories];
+	for (const category of [
+		...RECIPE_CATEGORIES,
+		...recipes.flatMap((recipe) => (recipe.category ? [recipe.category] : []))
+	]) {
+		if (
+			category.toLocaleLowerCase() !== 'uncategorized' &&
+			!categories.some(
+				(existing) => existing.trim().toLocaleLowerCase() === category.toLocaleLowerCase()
+			)
+		) {
+			categories.push(category);
+		}
+	}
+	const filteredCategories = categories.filter(
+		(category) => category.trim().toLocaleLowerCase() !== 'uncategorized'
+	);
+	return {
+		...data,
+		recipes,
+		recipeCategories: filteredCategories,
+		recipeCatalogSeeded: true
+	};
 }
 
 async function writeFamilyData(data: FamilyDataPersist): Promise<void> {
@@ -238,7 +315,8 @@ function preserveProtectedChoreState(
 		chores: current.chores,
 		stars: options.preserveStars === false ? incoming.stars : current.stars,
 		choreActivity: current.choreActivity,
-		choreCompletions: current.choreCompletions
+		choreCompletions: current.choreCompletions,
+		recipeCatalogSeeded: current.recipeCatalogSeeded
 	};
 }
 
@@ -253,6 +331,19 @@ export async function saveFamilyData(
 ): Promise<void> {
 	const validated = FamilyDataSchema.parse(data);
 	await withFamilyDataWriteLock(async () => {
+		const hasDataFile = await fsp
+			.access(FILE)
+			.then(() => true)
+			.catch((cause: NodeJS.ErrnoException) => {
+				if (cause.code === 'ENOENT') return false;
+				throw cause;
+			});
+		if (!hasDataFile) {
+			await writeFamilyData(
+				validated.recipeCatalogSeeded ? validated : seedRecipeCatalog(validated)
+			);
+			return;
+		}
 		const protectedData = preserveProtectedChoreState(validated, await loadFamilyData(), options);
 		await writeFamilyData(FamilyDataSchema.parse(protectedData));
 	});
@@ -279,7 +370,9 @@ export function emptyData(): FamilyDataPersist {
 		rewards: [],
 		chores: [],
 		choreActivity: [],
-		choreCompletions: []
+		choreCompletions: [],
+		recipeCategories: [],
+		recipeCatalogSeeded: true
 	};
 }
 
@@ -461,40 +554,163 @@ export async function setMeal(
 	date: string,
 	mealType: MealInput['mealType'],
 	name: string,
-	emoji: string
+	emoji: string,
+	recipeId?: number | null
 ): Promise<void> {
 	const data = (await loadFamilyData()) ?? emptyData();
+	if (recipeId != null && !data.recipes.some((recipe) => recipe.id === recipeId)) {
+		throw new Error('Recipe not found.');
+	}
 	const existing = data.meals.find((m) => m.date === date && m.mealType === mealType);
 	if (!name.trim()) {
 		if (existing) data.meals.splice(data.meals.indexOf(existing), 1);
 	} else if (existing) {
 		existing.name = name.trim();
 		existing.emoji = emoji;
+		if (recipeId !== undefined) existing.recipeId = recipeId ?? undefined;
 	} else {
 		const id = data.meals.reduce((m, x) => Math.max(m, x.id), 0) + 1;
-		data.meals.push(MealSchema.parse({ id, date, mealType, name: name.trim(), emoji }));
+		data.meals.push(
+			MealSchema.parse({
+				id,
+				date,
+				mealType,
+				name: name.trim(),
+				emoji,
+				recipeId: recipeId ?? undefined
+			})
+		);
 	}
 	await saveFamilyData(data);
 }
 
 /** Append a recipe (phone companion). Assigns an id. */
 export async function appendRecipe(r: Omit<RecipeInput, 'id'>): Promise<RecipeInput> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	const id = data.recipes.reduce((m, x) => Math.max(m, x.id), 0) + 1;
-	const recipe = RecipeSchema.parse({ ...r, id });
-	data.recipes.push(recipe);
-	await saveFamilyData(data);
-	return recipe;
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		assertRecipeCategoryExists(data, r.category);
+		const existing = r.sourceUrl
+			? data.recipes.find((recipe) => recipe.sourceUrl === r.sourceUrl)
+			: undefined;
+		if (existing) return existing;
+		const id = data.recipes.reduce((m, x) => Math.max(m, x.id), 0) + 1;
+		const recipe = RecipeSchema.parse({ ...r, id });
+		data.recipes.push(recipe);
+		await writeFamilyData(data);
+		return recipe;
+	});
+}
+
+export async function updateRecipe(
+	id: number,
+	fields: Omit<RecipeInput, 'id'>
+): Promise<RecipeInput | null> {
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		const index = data.recipes.findIndex((recipe) => recipe.id === id);
+		if (index < 0) return null;
+		assertRecipeCategoryExists(data, fields.category);
+		data.recipes[index] = RecipeSchema.parse({ ...fields, id });
+		await writeFamilyData(data);
+		return data.recipes[index];
+	});
 }
 
 /** Remove a recipe by id (phone companion). Returns false if no such recipe. */
 export async function removeRecipe(id: number): Promise<boolean> {
-	const data = (await loadFamilyData()) ?? emptyData();
-	const i = data.recipes.findIndex((r) => r.id === id);
-	if (i < 0) return false;
-	data.recipes.splice(i, 1);
-	await saveFamilyData(data);
-	return true;
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		const i = data.recipes.findIndex((r) => r.id === id);
+		if (i < 0) return false;
+		data.recipes.splice(i, 1);
+		for (const meal of data.meals) {
+			if (meal.recipeId === id) meal.recipeId = undefined;
+		}
+		await writeFamilyData(data);
+		return true;
+	});
+}
+
+export class RecipeCategoryError extends Error {}
+
+function assertRecipeCategoryExists(data: FamilyDataPersist, category?: string): void {
+	if (
+		category &&
+		!data.recipeCategories.some(
+			(existing) => existing.toLocaleLowerCase() === category.trim().toLocaleLowerCase()
+		)
+	) {
+		throw new RecipeCategoryError('Recipe category not found.');
+	}
+}
+
+function normalizeCategoryName(name: string): string {
+	const category = RecipeCategorySchema.parse(name);
+	if (category.toLocaleLowerCase() === 'uncategorized') {
+		throw new RecipeCategoryError('Uncategorized is reserved.');
+	}
+	return category;
+}
+
+export async function createRecipeCategory(name: string): Promise<string> {
+	const category = normalizeCategoryName(name);
+	return withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		if (
+			data.recipeCategories.some(
+				(item) => item.toLocaleLowerCase() === category.toLocaleLowerCase()
+			)
+		) {
+			throw new RecipeCategoryError('A category with that name already exists.');
+		}
+		data.recipeCategories.push(category);
+		await writeFamilyData(data);
+		return category;
+	});
+}
+
+export async function renameRecipeCategory(previousName: string, nextName: string): Promise<void> {
+	const next = normalizeCategoryName(nextName);
+	await withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		const index = data.recipeCategories.findIndex(
+			(category) => category.toLocaleLowerCase() === previousName.trim().toLocaleLowerCase()
+		);
+		if (index < 0) throw new RecipeCategoryError('Recipe category not found.');
+		if (
+			data.recipeCategories.some(
+				(category, categoryIndex) =>
+					categoryIndex !== index && category.toLocaleLowerCase() === next.toLocaleLowerCase()
+			)
+		) {
+			throw new RecipeCategoryError('A category with that name already exists.');
+		}
+		const original = data.recipeCategories[index];
+		data.recipeCategories[index] = next;
+		for (const recipe of data.recipes) {
+			if (recipe.category?.toLocaleLowerCase() === original.toLocaleLowerCase()) {
+				recipe.category = next;
+			}
+		}
+		await writeFamilyData(data);
+	});
+}
+
+export async function deleteRecipeCategory(name: string): Promise<void> {
+	await withFamilyDataWriteLock(async () => {
+		const data = (await loadFamilyData()) ?? emptyData();
+		const category = data.recipeCategories.find(
+			(item) => item.toLocaleLowerCase() === name.trim().toLocaleLowerCase()
+		);
+		if (!category) throw new RecipeCategoryError('Recipe category not found.');
+		data.recipeCategories = data.recipeCategories.filter((item) => item !== category);
+		for (const recipe of data.recipes) {
+			if (recipe.category?.toLocaleLowerCase() === category.toLocaleLowerCase()) {
+				recipe.category = undefined;
+			}
+		}
+		await writeFamilyData(data);
+	});
 }
 
 // --- Chores ---

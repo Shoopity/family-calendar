@@ -418,21 +418,41 @@
 
 	let editingMeal = $state<{ date: string; type: MealType } | null>(null);
 	let mealDraft = $state('');
+	let mealRecipeId = $state<number | null>(null);
 	let savingMeal = $state(false);
+	let mealError = $state('');
 
 	function openMealEditor(dateKey: string, type: MealType) {
 		editingMeal = { date: dateKey, type };
-		mealDraft = mealAt(dateKey, type)?.name ?? '';
+		const meal = mealAt(dateKey, type);
+		mealDraft = meal?.name ?? '';
+		mealRecipeId = meal?.recipeId ?? null;
+		mealError = '';
 	}
 	function closeMealEditor() {
 		editingMeal = null;
 		mealDraft = '';
+		mealRecipeId = null;
+		mealError = '';
+	}
+	function selectMealRecipe(value: string) {
+		mealRecipeId = value ? Number(value) : null;
+		const recipe = data.recipes.find((item) => item.id === mealRecipeId);
+		if (recipe) mealDraft = recipe.name;
+	}
+	function onMealDraftInput() {
+		const linked = data.recipes.find((recipe) => recipe.id === mealRecipeId);
+		if (linked && linked.name !== mealDraft) mealRecipeId = null;
+	}
+	function openRecipe(id: number) {
+		selectTab('recipes');
+		expandedRecipeId = id;
 	}
 	async function saveMeal() {
 		if (!editingMeal) return;
 		savingMeal = true;
 		try {
-			await fetch('/api/mirror/meal', {
+			const response = await fetch('/api/mirror/meal', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
@@ -440,11 +460,15 @@
 					date: editingMeal.date,
 					mealType: editingMeal.type,
 					name: mealDraft.trim(),
-					emoji: autoEmojiFor(mealDraft.trim())
+					emoji: autoEmojiFor(mealDraft.trim()),
+					recipeId: mealRecipeId
 				})
 			});
+			if (!response.ok) throw new Error('Could not save this meal.');
 			closeMealEditor();
 			await invalidateAll();
+		} catch (error) {
+			mealError = error instanceof Error ? error.message : 'Could not save this meal.';
 		} finally {
 			savingMeal = false;
 		}
@@ -458,21 +482,68 @@
 	// --- Recipes ---
 	let addingRecipe = $state(false);
 	let recipeName = $state('');
+	let recipeEmoji = $state('🍽️');
 	let recipeIngredients = $state('');
 	let recipeSteps = $state('');
+	let recipeCategory = $state('');
+	let recipeSourceUrl = $state('');
+	let recipeEditId = $state<number | null>(null);
 	let savingRecipe = $state(false);
 	let recipeFormError = $state('');
 	let expandedRecipeId = $state<number | null>(null);
+	let categoryDraft = $state('');
+	let categoryError = $state('');
+	let categoryManagerOpen = $state(false);
+	let categoryEdits = $state<Record<string, string>>({});
+	let recipeImage = $state('');
+	let recipeCuisine = $state('');
+	let recipeBlurb = $state('');
+	let recipeCategoryFilter = $state('All');
+	const recipeBrowseCategories = $derived(['All', 'Uncategorized', ...data.recipeCategories]);
+	const visibleRecipes = $derived(
+		recipeCategoryFilter === 'All'
+			? data.recipes
+			: data.recipes.filter(
+					(recipe) => (recipe.category ?? 'Uncategorized') === recipeCategoryFilter
+				)
+	);
+	let phonePlanRecipeId = $state<number | null>(null);
+	let phonePlanDate = $state(ymd(new Date()));
+	let phonePlanMeal = $state<MealType>('dinner');
+	let phonePlanError = $state('');
 
 	function startNewRecipe() {
 		addingRecipe = true;
+		recipeEditId = null;
 		recipeName = '';
+		recipeEmoji = '🍽️';
 		recipeIngredients = '';
 		recipeSteps = '';
+		recipeCategory = '';
+		recipeSourceUrl = '';
+		recipeImage = '';
+		recipeCuisine = '';
+		recipeBlurb = '';
 		recipeFormError = '';
+	}
+	function startEditRecipe(recipe: PageData['recipes'][number]) {
+		addingRecipe = true;
+		recipeEditId = recipe.id;
+		recipeName = recipe.name;
+		recipeEmoji = recipe.emoji;
+		recipeIngredients = recipe.ingredients.join('\n');
+		recipeSteps = recipe.steps.join('\n');
+		recipeCategory = recipe.category ?? '';
+		recipeSourceUrl = recipe.sourceUrl ?? '';
+		recipeImage = recipe.image ?? '';
+		recipeCuisine = recipe.cuisine ?? '';
+		recipeBlurb = recipe.blurb ?? '';
+		recipeFormError = '';
+		expandedRecipeId = recipe.id;
 	}
 	function cancelRecipeForm() {
 		addingRecipe = false;
+		recipeEditId = null;
 	}
 	async function saveRecipe() {
 		const name = recipeName.trim();
@@ -484,8 +555,8 @@
 			.split('\n')
 			.map((s) => s.trim())
 			.filter(Boolean);
-		if (!name || ingredients.length === 0 || steps.length === 0) {
-			recipeFormError = 'Add a name, at least one ingredient, and at least one step.';
+		if (!name) {
+			recipeFormError = 'Add a recipe name.';
 			return;
 		}
 		savingRecipe = true;
@@ -496,20 +567,98 @@
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					token: data.token,
+					id: recipeEditId ?? undefined,
 					name,
-					emoji: autoEmojiFor(name),
+					emoji: recipeEmoji.trim() || autoEmojiFor(name),
 					ingredients,
-					steps
+					steps,
+					sourceUrl: recipeSourceUrl || undefined,
+					category: recipeCategory || undefined,
+					image: recipeImage || undefined,
+					cuisine: recipeCuisine || undefined,
+					blurb: recipeBlurb || undefined
 				})
 			});
 			if (r.ok) {
 				addingRecipe = false;
+				recipeEditId = null;
 				await invalidateAll();
 			} else {
-				recipeFormError = 'Could not save.';
+				recipeFormError = (await r.json().catch(() => null))?.message ?? 'Could not save.';
 			}
 		} finally {
 			savingRecipe = false;
+		}
+	}
+	async function planPhoneRecipe(recipeId: number) {
+		const recipe = data.recipes.find((item) => item.id === recipeId);
+		if (!recipe) return;
+		phonePlanError = '';
+		try {
+			const response = await fetch('/api/mirror/meal', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					token: data.token,
+					date: phonePlanDate,
+					mealType: phonePlanMeal,
+					name: recipe.name,
+					emoji: recipe.emoji,
+					recipeId
+				})
+			});
+			if (!response.ok) {
+				throw new Error(
+					(await response.json().catch(() => null))?.message ?? 'Could not plan this recipe.'
+				);
+			}
+			phonePlanRecipeId = null;
+			await invalidateAll();
+		} catch (error) {
+			phonePlanError = error instanceof Error ? error.message : 'Could not plan this recipe.';
+		}
+	}
+	async function createPhoneCategory() {
+		categoryError = '';
+		try {
+			const response = await fetch('/api/mirror/recipe-category', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ token: data.token, action: 'create', name: categoryDraft })
+			});
+			if (!response.ok) {
+				throw new Error(
+					(await response.json().catch(() => null))?.message ?? 'Could not create category.'
+				);
+			}
+			recipeCategory = categoryDraft.trim();
+			categoryDraft = '';
+			await invalidateAll();
+		} catch (error) {
+			categoryError = error instanceof Error ? error.message : 'Could not create category.';
+		}
+	}
+	async function changePhoneCategory(action: 'rename' | 'delete', name: string, nextName?: string) {
+		categoryError = '';
+		try {
+			const response = await fetch('/api/mirror/recipe-category', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ token: data.token, action, name, nextName })
+			});
+			if (!response.ok) {
+				throw new Error(
+					(await response.json().catch(() => null))?.message ?? 'Could not update category.'
+				);
+			}
+			if (action === 'rename' && recipeCategoryFilter === name) {
+				recipeCategoryFilter = nextName?.trim() ?? name;
+			} else if (action === 'delete' && recipeCategoryFilter === name) {
+				recipeCategoryFilter = 'Uncategorized';
+			}
+			await invalidateAll();
+		} catch (error) {
+			categoryError = error instanceof Error ? error.message : 'Could not update category.';
 		}
 	}
 	async function removeRecipeItem(id: number) {
@@ -1027,7 +1176,11 @@
 							<button type="button" class="itemrow" onclick={() => openMealEditor(day.key, type)}>
 								<span class="mtype type-caption">{MEAL_LABEL[type]}</span>
 								{#if m}
-									<span class="itext type-body">{m.emoji} {m.name}</span>
+									<span class="itext type-body">
+										{m.emoji}
+										{m.name}
+										{#if m.recipeId}<span class="type-caption sub"> · saved recipe</span>{/if}
+									</span>
 								{:else}
 									<span class="itext type-body sub">Add a meal…</span>
 								{/if}
@@ -1049,7 +1202,33 @@
 								bind:value={mealDraft}
 								maxlength="120"
 								onkeydown={(e) => e.key === 'Enter' && saveMeal()}
+								oninput={onMealDraftInput}
 							/>
+							<label class="field">
+								<span class="type-label lbl">Saved recipe (optional)</span>
+								<select
+									class="in"
+									value={mealRecipeId ?? ''}
+									onchange={(e) => selectMealRecipe(e.currentTarget.value)}
+								>
+									<option value="">Type a meal name</option>
+									{#each data.recipes as recipe (recipe.id)}
+										<option value={recipe.id}>{recipe.name}</option>
+									{/each}
+								</select>
+							</label>
+							{#if mealRecipeId}
+								<button
+									type="button"
+									class="btn"
+									onclick={() => {
+										const id = Number(mealRecipeId);
+										closeMealEditor();
+										openRecipe(id);
+									}}>View recipe details</button
+								>
+							{/if}
+							{#if mealError}<p class="type-caption err">{mealError}</p>{/if}
 							<div class="row">
 								<button
 									type="button"
@@ -1079,16 +1258,33 @@
 				<div class="sec-head">
 					<h2 class="type-label sec-h">Recipes</h2>
 					{#if !addingRecipe}
-						<button type="button" class="addbtn small" onclick={startNewRecipe}
-							><Plus size={16} /></button
-						>
+						<div class="row">
+							<button
+								type="button"
+								class="btn"
+								onclick={() => (categoryManagerOpen = !categoryManagerOpen)}>Categories</button
+							>
+							<button type="button" class="addbtn small" onclick={startNewRecipe}
+								><Plus size={16} /></button
+							>
+						</div>
 					{/if}
+				</div>
+				<div class="row recipe-categories">
+					{#each recipeBrowseCategories as category (category)}
+						<button
+							type="button"
+							class="btn"
+							class:primary={recipeCategoryFilter === category}
+							onclick={() => (recipeCategoryFilter = category)}>{category}</button
+						>
+					{/each}
 				</div>
 				{#if data.recipes.length === 0 && !addingRecipe}
 					<p class="type-body sub empty">No recipes yet.</p>
 				{/if}
 				<div class="items">
-					{#each data.recipes as r (r.id)}
+					{#each visibleRecipes as r (r.id)}
 						<div class="recipeblock">
 							<button
 								type="button"
@@ -1107,6 +1303,41 @@
 									<ol class="ingredlist type-body">
 										{#each r.steps as s (s)}<li>{s}</li>{/each}
 									</ol>
+									{#if r.sourceUrl}
+										<a class="btn" href={r.sourceUrl} target="_blank" rel="noreferrer"
+											>Open source recipe</a
+										>
+									{/if}
+									<button
+										type="button"
+										class="btn"
+										onclick={() => {
+											phonePlanRecipeId = phonePlanRecipeId === r.id ? null : r.id;
+											phonePlanDate = ymd(new Date());
+											phonePlanError = '';
+										}}>Plan a day</button
+									>
+									{#if phonePlanRecipeId === r.id}
+										<div class="row">
+											<input class="in" type="date" bind:value={phonePlanDate} />
+											<select class="in" bind:value={phonePlanMeal}>
+												{#each MEAL_TYPES as type (type)}
+													<option value={type}>{MEAL_LABEL[type]}</option>
+												{/each}
+											</select>
+											<button
+												type="button"
+												class="btn primary"
+												onclick={() => planPhoneRecipe(r.id)}
+											>
+												Add to plan
+											</button>
+										</div>
+										{#if phonePlanError}<p class="type-caption err">{phonePlanError}</p>{/if}
+									{/if}
+									<button type="button" class="btn" onclick={() => startEditRecipe(r)}>
+										<Pencil size={16} /> Edit recipe
+									</button>
 									<button type="button" class="btn danger" onclick={() => removeRecipeItem(r.id)}>
 										<Trash2 size={16} /> Remove recipe
 									</button>
@@ -1119,7 +1350,7 @@
 				{#if addingRecipe}
 					<div class="profform">
 						<div class="sec-head">
-							<h3 class="type-label sec-h">New recipe</h3>
+							<h3 class="type-label sec-h">{recipeEditId ? 'Edit recipe' : 'New recipe'}</h3>
 							<button type="button" class="iconbtn" aria-label="Cancel" onclick={cancelRecipeForm}
 								><X size={16} /></button
 							>
@@ -1129,6 +1360,10 @@
 							<input class="in" type="text" bind:value={recipeName} maxlength="120" />
 						</label>
 						<label class="field">
+							<span class="type-label lbl">Icon</span>
+							<input class="in" type="text" bind:value={recipeEmoji} maxlength="8" />
+						</label>
+						<label class="field">
 							<span class="type-label lbl">Ingredients (one per line)</span>
 							<textarea class="in taxt" rows="4" bind:value={recipeIngredients}></textarea>
 						</label>
@@ -1136,10 +1371,71 @@
 							<span class="type-label lbl">Steps (one per line)</span>
 							<textarea class="in taxt" rows="4" bind:value={recipeSteps}></textarea>
 						</label>
+						<label class="field">
+							<span class="type-label lbl">Category</span>
+							<select class="in" bind:value={recipeCategory}>
+								<option value="">Uncategorized</option>
+								{#each data.recipeCategories as category (category)}
+									<option value={category}>{category}</option>
+								{/each}
+							</select>
+						</label>
+						<label class="field">
+							<span class="type-label lbl">Source URL (optional)</span>
+							<input class="in" type="url" bind:value={recipeSourceUrl} maxlength="500" />
+						</label>
+						<div class="row">
+							<input
+								class="in grow"
+								placeholder="Create category"
+								bind:value={categoryDraft}
+								maxlength="40"
+							/>
+							<button type="button" class="btn" onclick={createPhoneCategory}>Add</button>
+						</div>
+						{#if categoryError}<p class="type-caption err">{categoryError}</p>{/if}
 						{#if recipeFormError}<p class="type-caption err">{recipeFormError}</p>{/if}
 						<button type="button" class="btn primary" disabled={savingRecipe} onclick={saveRecipe}>
 							{savingRecipe ? 'Saving…' : 'Save'}
 						</button>
+					</div>
+				{/if}
+				{#if categoryManagerOpen}
+					<div class="profform">
+						<h3 class="type-label sec-h">Manage categories</h3>
+						<div class="row">
+							<input
+								class="in grow"
+								placeholder="New category"
+								bind:value={categoryDraft}
+								maxlength="40"
+							/>
+							<button type="button" class="btn" onclick={createPhoneCategory}>Create</button>
+						</div>
+						{#each data.recipeCategories as category (category)}
+							<div class="row">
+								<input
+									class="in grow"
+									aria-label="Rename {category}"
+									value={categoryEdits[category] ?? category}
+									oninput={(event) =>
+										(categoryEdits = { ...categoryEdits, [category]: event.currentTarget.value })}
+								/>
+								<button
+									type="button"
+									class="btn"
+									onclick={() =>
+										changePhoneCategory('rename', category, categoryEdits[category] ?? category)}
+									>Rename</button
+								>
+								<button
+									type="button"
+									class="btn danger"
+									onclick={() => changePhoneCategory('delete', category)}>Delete</button
+								>
+							</div>
+						{/each}
+						{#if categoryError}<p class="type-caption err">{categoryError}</p>{/if}
 					</div>
 				{/if}
 			</section>
@@ -1610,6 +1906,9 @@
 	.recipeblock {
 		display: flex;
 		flex-direction: column;
+	}
+	.recipe-categories {
+		flex-wrap: wrap;
 	}
 	.recipedetail {
 		display: flex;

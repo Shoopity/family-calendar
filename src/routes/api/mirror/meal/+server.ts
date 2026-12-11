@@ -10,7 +10,8 @@ const Body = z.object({
 	date: z.string(), // YYYY-MM-DD
 	mealType: z.enum(['breakfast', 'lunch', 'dinner', 'snack']),
 	name: z.string().max(120), // blank clears the meal
-	emoji: z.string().max(8).default('🍽️')
+	emoji: z.string().max(8).default('🍽️'),
+	recipeId: z.number().int().positive().nullable().optional()
 });
 
 /** Phone companion → server: set (or clear) a planned meal. */
@@ -19,8 +20,8 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (!parsed.success) throw error(400, 'invalid meal');
 	if (!isMirrorToken(parsed.data.token)) throw error(410, 'session expired');
 
-	const { date, mealType, name, emoji } = parsed.data;
-	await setMeal(date, mealType, name, emoji);
+	const { date, mealType, name, emoji, recipeId } = parsed.data;
+	await setMeal(date, mealType, name, emoji, recipeId);
 	publishLive();
 	return json({ ok: true });
 };

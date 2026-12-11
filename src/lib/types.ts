@@ -195,6 +195,7 @@ export interface Recipe {
 	image?: string;
 	cuisine?: string;
 	category?: string;
+	blurb?: string;
 }
 
 export type MealType = 'breakfast' | 'lunch' | 'dinner' | 'snack';
@@ -238,5 +239,6 @@ export interface FamilyData {
 	meals: Meal[];
 	tasks: Task[];
 	recipes: Recipe[];
+	recipeCategories: string[];
 	weather: Weather;
 }

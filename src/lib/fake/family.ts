@@ -389,5 +389,6 @@ export const demoFamily: FamilyData = {
 	meals,
 	tasks,
 	recipes,
+	recipeCategories: [],
 	weather: { tempF: 68, condition: 'Partly Cloudy', icon: '⛅' }
 };

@@ -21,6 +21,54 @@ describe('FamilyStore event identity', () => {
 		family.applyFamilyData({ meals: [], lists: [], localEvents: [] });
 	});
 
+	describe('FamilyStore recipe planning', () => {
+		const recipe = {
+			id: 93,
+			name: 'Tomato soup',
+			emoji: '🍅',
+			ingredients: ['Tomatoes'],
+			steps: ['Cook']
+		};
+
+		beforeEach(() => {
+			family.data.recipes = [recipe];
+			family.applyFamilyData({ meals: [], lists: [], localEvents: [] });
+		});
+
+		it('links a saved recipe when planning from recipe details', () => {
+			family.planRecipe('2026-02-01', 'dinner', recipe);
+
+			expect(family.data.meals).toMatchObject([
+				{ date: '2026-02-01', mealType: 'dinner', name: recipe.name, recipeId: recipe.id }
+			]);
+		});
+
+		it('links recipes from the meal editor and preserves the link when the existing meal is edited', () => {
+			family.setMeal('2026-02-01', 'breakfast', recipe.name, recipe.emoji, recipe.id);
+			family.setMeal('2026-02-01', 'breakfast', 'Soup for breakfast', recipe.emoji);
+
+			expect(family.data.meals[0]).toMatchObject({
+				name: 'Soup for breakfast',
+				recipeId: recipe.id
+			});
+
+			family.setMeal('2026-02-01', 'breakfast', 'Manual meal', '🥣', null);
+			expect(family.data.meals[0].recipeId).toBeUndefined();
+		});
+
+		it('renames and deletes categories without losing the recipe or moving it outside Uncategorized', () => {
+			family.data.recipeCategories = ['Dinner'];
+			family.data.recipes = [{ ...recipe, category: 'Dinner' }];
+
+			expect(family.renameRecipeCategory('Dinner', 'Evening')).toBe(true);
+			expect(family.data.recipes[0].category).toBe('Evening');
+
+			family.removeRecipeCategory('Evening');
+			expect(family.data.recipeCategories).toEqual([]);
+			expect(family.data.recipes[0].category).toBeUndefined();
+		});
+	});
+
 	it('replaces an identical synced snapshot instead of duplicating high-ID rows', () => {
 		family.applySyncedEvents([syncedEvent]);
 		family.applySyncedEvents([syncedEvent]);

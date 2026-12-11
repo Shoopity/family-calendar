@@ -1,9 +1,17 @@
 <script lang="ts">
 	import { family } from '$lib/stores/family.svelte';
 	import type { Recipe, MealType } from '$lib/types';
-	import { RECIPE_CATALOG, RECIPE_CATEGORIES, type CatalogRecipe } from '$lib/recipeCatalog';
 	import { page } from '$app/state';
-	import { Plus, X, Trash2, ChefHat, Link2, CalendarPlus, ExternalLink } from 'lucide-svelte';
+	import {
+		Plus,
+		X,
+		Trash2,
+		ChefHat,
+		Link2,
+		CalendarPlus,
+		ExternalLink,
+		FolderCog
+	} from 'lucide-svelte';
 
 	type Scraped = {
 		name: string;
@@ -16,38 +24,27 @@
 	const savedRecipes = $derived(family.data.recipes);
 
 	let tab = $state<'browse' | 'mine'>('browse');
-	let activeCat = $state<string>(RECIPE_CATEGORIES[0]);
-	const catalogInCat = $derived(RECIPE_CATALOG.filter((r) => r.category === activeCat));
+	let activeCat = $state('');
+	const categories = $derived(['Uncategorized', ...family.data.recipeCategories]);
+	const currentCategory = $derived(activeCat || categories[1] || categories[0]);
+	const browseRecipes = $derived(
+		savedRecipes.filter((recipe) => (recipe.category ?? 'Uncategorized') === currentCategory)
+	);
 
-	// --- Detail viewer (catalog OR saved) ---
-	let viewCatalog = $state<CatalogRecipe | null>(null);
+	// --- Detail viewer ---
 	let viewSaved = $state<Recipe | null>(null);
 	let fetched = $state<Scraped | null>(null);
 	let loading = $state(false);
 	let fetchErr = $state('');
-	let savedFromView = $state<Recipe | null>(null);
+	let categoryDraft = $state('');
+	let categoryManagerOpen = $state(false);
+	let categoryEdits = $state<Record<string, string>>({});
+	let categoryError = $state('');
 
-	const viewOpen = $derived(viewCatalog !== null || viewSaved !== null);
+	const viewOpen = $derived(viewSaved !== null);
 
-	function openCatalog(r: CatalogRecipe) {
-		viewCatalog = r;
-		viewSaved = null;
-		fetched = null;
-		fetchErr = '';
-		savedFromView = family.recipeByUrl(r.sourceUrl) ?? null;
-		if (savedFromView) {
-			fetched = {
-				name: savedFromView.name,
-				image: savedFromView.image,
-				ingredients: savedFromView.ingredients,
-				steps: savedFromView.steps,
-				sourceUrl: r.sourceUrl
-			};
-		}
-	}
 	function openSaved(r: Recipe) {
 		viewSaved = r;
-		viewCatalog = null;
 		fetched = {
 			name: r.name,
 			image: r.image,
@@ -55,53 +52,76 @@
 			steps: r.steps,
 			sourceUrl: r.sourceUrl ?? ''
 		};
-		savedFromView = r;
 		fetchErr = '';
 	}
+
 	function closeView() {
-		viewCatalog = null;
 		viewSaved = null;
 		fetched = null;
-		savedFromView = null;
+	}
+
+	function addCategory() {
+		categoryError = '';
+		const category = family.addRecipeCategory(categoryDraft);
+		if (!category) {
+			categoryError = 'Enter a unique category name (up to 40 characters).';
+			return;
+		}
+		mCategory = category;
+		activeCat = category;
+		categoryDraft = '';
+	}
+
+	function renameCategory(category: string) {
+		categoryError = '';
+		const nextName = (categoryEdits[category] ?? category).trim();
+		const renamed = family.renameRecipeCategory(category, nextName);
+		if (!renamed) {
+			categoryError = 'Category name must be unique and cannot be blank.';
+			return;
+		}
+		if (activeCat === category) activeCat = nextName;
+		categoryEdits = { ...categoryEdits, [category]: '' };
+	}
+
+	function deleteCategory(category: string) {
+		family.removeRecipeCategory(category);
+		if (activeCat === category) activeCat = 'Uncategorized';
 	}
 
 	async function getFullRecipe() {
-		if (!viewCatalog) return;
+		if (!viewSaved?.sourceUrl) return;
 		loading = true;
 		fetchErr = '';
 		try {
 			const res = await fetch('/api/recipes/import', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ url: viewCatalog.sourceUrl })
+				body: JSON.stringify({ url: viewSaved.sourceUrl })
 			});
-			if (!res.ok) throw new Error();
-			fetched = await res.json();
+			if (!res.ok)
+				throw new Error((await res.json().catch(() => null))?.message ?? 'Could not load recipe.');
+			const scraped: Scraped = await res.json();
+			fetched = scraped;
+			if (viewSaved) {
+				const current = viewSaved;
+				const updated = {
+					...current,
+					...scraped,
+					name: current.name,
+					sourceUrl: current.sourceUrl ?? scraped.sourceUrl,
+					category: current.category
+				};
+				fetched = { ...scraped, name: current.name };
+				family.updateRecipe(current.id, updated);
+				viewSaved = updated;
+			}
 		} catch {
 			fetchErr =
-				"Couldn't fetch the full recipe (offline or the site blocked it). The link still works below.";
+				"Couldn't fetch the full recipe (offline or the site blocked it). The source link still works.";
 		} finally {
 			loading = false;
 		}
-	}
-
-	function saveCurrent(): Recipe | null {
-		if (savedFromView) return savedFromView;
-		if (!fetched && !viewCatalog) return null;
-		const base = viewCatalog;
-		const rec = family.addRecipe({
-			// Prefer the catalog's clean name over the page's SEO-y JSON-LD title.
-			name: base?.name || fetched?.name || 'Recipe',
-			emoji: base?.emoji || '🍽️',
-			ingredients: fetched?.ingredients ?? [],
-			steps: fetched?.steps ?? [],
-			sourceUrl: base?.sourceUrl ?? fetched?.sourceUrl,
-			image: fetched?.image,
-			cuisine: base?.cuisine,
-			category: base?.category
-		});
-		savedFromView = rec;
-		return rec;
 	}
 
 	// --- Plan to a day ---
@@ -114,7 +134,7 @@
 		return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 	}
 	function doPlan() {
-		const rec = viewSaved ?? saveCurrent();
+		const rec = viewSaved;
 		if (!rec) return;
 		family.planRecipe(planDate, planType, rec);
 		planned = `Planned for ${planType} on ${planDate}`;
@@ -144,7 +164,8 @@
 				ingredients: r.ingredients,
 				steps: r.steps,
 				sourceUrl: r.sourceUrl,
-				image: r.image
+				image: r.image,
+				category: undefined
 			});
 			importUrl = '';
 			tab = 'mine';
@@ -163,6 +184,7 @@
 	let mEmoji = $state('🍽️');
 	let mIng = $state('');
 	let mSteps = $state('');
+	let mCategory = $state('');
 	const editorOpen = $derived(creating || editing !== null);
 	function openCreate() {
 		creating = true;
@@ -171,6 +193,7 @@
 		mEmoji = '🍽️';
 		mIng = '';
 		mSteps = '';
+		mCategory = '';
 	}
 	function openEdit(r: Recipe) {
 		editing = r;
@@ -179,6 +202,7 @@
 		mEmoji = r.emoji;
 		mIng = r.ingredients.join('\n');
 		mSteps = r.steps.join('\n');
+		mCategory = r.category ?? '';
 		closeView();
 	}
 	function saveManual() {
@@ -193,7 +217,8 @@
 			steps: mSteps
 				.split('\n')
 				.map((s) => s.trim())
-				.filter(Boolean)
+				.filter(Boolean),
+			category: mCategory || undefined
 		};
 		if (editing) family.updateRecipe(editing.id, { ...editing, ...payload });
 		else family.addRecipe(payload);
@@ -235,15 +260,18 @@
 
 	{#if tab === 'browse'}
 		<div class="cats">
-			{#each RECIPE_CATEGORIES as c (c)}
-				<button type="button" class="cat" class:on={activeCat === c} onclick={() => (activeCat = c)}
-					>{c}</button
+			{#each categories as c (c)}
+				<button
+					type="button"
+					class="cat"
+					class:on={currentCategory === c}
+					onclick={() => (activeCat = c)}>{c}</button
 				>
 			{/each}
 		</div>
 		<div class="grid">
-			{#each catalogInCat as r (r.sourceUrl)}
-				<button type="button" class="card" onclick={() => openCatalog(r)}>
+			{#each browseRecipes as r (r.id)}
+				<button type="button" class="card" onclick={() => openSaved(r)}>
 					<span class="emoji">{r.emoji}</span>
 					<span class="name type-body-lg">{r.name}</span>
 					<span class="cuisine type-caption">{r.cuisine}</span>
@@ -251,6 +279,9 @@
 				</button>
 			{/each}
 		</div>
+		{#if browseRecipes.length === 0}<p class="type-body empty">
+				No recipes in this category yet.
+			</p>{/if}
 	{:else}
 		<div class="importbar">
 			<Link2 size={18} />
@@ -266,9 +297,45 @@
 			>
 			{#if !family.readOnly}
 				<button type="button" class="new" onclick={openCreate}><Plus size={16} /> New</button>
+				<button
+					type="button"
+					class="new"
+					onclick={() => (categoryManagerOpen = !categoryManagerOpen)}
+					><FolderCog size={16} /> Categories</button
+				>
 			{/if}
 		</div>
 		{#if importErr}<p class="err type-caption">{importErr}</p>{/if}
+		{#if categoryManagerOpen && !family.readOnly}
+			<section class="category-manager" aria-label="Manage recipe categories">
+				<h2 class="type-label">Recipe categories</h2>
+				<div class="category-create">
+					<input class="in" placeholder="New category" bind:value={categoryDraft} maxlength="40" />
+					<button type="button" class="importbtn" onclick={addCategory}>Add</button>
+				</div>
+				{#each family.data.recipeCategories as category (category)}
+					<div class="category-row">
+						<input
+							class="in"
+							aria-label="Rename {category}"
+							value={categoryEdits[category] ?? category}
+							oninput={(event) =>
+								(categoryEdits = {
+									...categoryEdits,
+									[category]: event.currentTarget.value
+								})}
+						/>
+						<button type="button" class="ghost" onclick={() => renameCategory(category)}
+							>Rename</button
+						>
+						<button type="button" class="danger" onclick={() => deleteCategory(category)}
+							>Delete</button
+						>
+					</div>
+				{/each}
+				{#if categoryError}<p class="err type-caption">{categoryError}</p>{/if}
+			</section>
+		{/if}
 
 		{#if savedRecipes.length === 0}
 			<p class="type-body empty">
@@ -291,8 +358,7 @@
 
 <!-- Detail viewer -->
 {#if viewOpen}
-	{@const cat = viewCatalog}
-	{@const srcHref = cat?.sourceUrl || viewSaved?.sourceUrl}
+	{@const srcHref = viewSaved?.sourceUrl}
 	<div
 		class="scrim"
 		role="button"
@@ -303,7 +369,7 @@
 	></div>
 	<div class="modal" role="dialog" aria-modal="true">
 		<header class="mhead">
-			<h2 class="type-title">{(fetched?.name ?? cat?.name) || viewSaved?.name}</h2>
+			<h2 class="type-title">{fetched?.name ?? viewSaved?.name}</h2>
 			<button type="button" class="close" aria-label="Close" onclick={closeView}
 				><X size={20} /></button
 			>
@@ -312,7 +378,7 @@
 		{#if fetched?.image}
 			<img class="hero" src={fetched.image} alt="" referrerpolicy="no-referrer" />
 		{/if}
-		{#if cat}<p class="type-body sub">{cat.blurb}</p>{/if}
+		{#if viewSaved?.blurb}<p class="type-body sub">{viewSaved.blurb}</p>{/if}
 
 		{#if loading}
 			<p class="type-body sub">Fetching the full recipe…</p>
@@ -329,7 +395,7 @@
 					{#each fetched.steps as s, idx (idx)}<li class="type-body">{s}</li>{/each}
 				</ol>
 			{/if}
-		{:else if cat}
+		{:else if viewSaved?.sourceUrl}
 			<button type="button" class="primary" onclick={getFullRecipe}>Get full recipe</button>
 		{/if}
 		{#if fetchErr}<p class="err type-caption">{fetchErr}</p>{/if}
@@ -360,8 +426,6 @@
 				<button type="button" class="ghost" onclick={() => viewSaved && openEdit(viewSaved)}
 					>Edit</button
 				>
-			{:else if cat && !savedFromView && !family.readOnly}
-				<button type="button" class="ghost" onclick={saveCurrent}>Save</button>
 			{/if}
 			{#if !family.readOnly}
 				<button type="button" class="primary" onclick={() => (planOpen = !planOpen)}
@@ -410,6 +474,20 @@
 			><span class="type-label lbl">Steps (one per line)</span>
 			<textarea class="in ta" rows="6" bind:value={mSteps}></textarea></label
 		>
+		<label class="field">
+			<span class="type-label lbl">Category</span>
+			<select class="in" bind:value={mCategory}>
+				<option value="">Uncategorized</option>
+				{#each family.data.recipeCategories as category (category)}
+					<option value={category}>{category}</option>
+				{/each}
+			</select>
+		</label>
+		<div class="category-create">
+			<input class="in" placeholder="Create category" bind:value={categoryDraft} maxlength="40" />
+			<button type="button" class="ghost" onclick={addCategory}>Create</button>
+		</div>
+		{#if categoryError}<p class="err type-caption">{categoryError}</p>{/if}
 		<footer class="vfoot">
 			{#if editing}<button type="button" class="danger" onclick={delManual}
 					><Trash2 size={16} /> Delete</button
@@ -539,6 +617,25 @@
 	.importbar .in {
 		flex: 1;
 		min-width: 180px;
+	}
+	.category-manager {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-3);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-elevated);
+	}
+	.category-create,
+	.category-row {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+	}
+	.category-row .in {
+		flex: 1;
+		min-width: 140px;
 	}
 	.importbtn,
 	.new {
