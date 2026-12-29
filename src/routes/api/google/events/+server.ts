@@ -1,12 +1,24 @@
 import { error, json } from '@sveltejs/kit';
 import { z } from 'zod';
-import { insertEvent, listCalendars, updateEvent } from '$lib/server/google';
+import {
+	insertEvent,
+	isGoogleAuthorizationError,
+	listCalendars,
+	updateEvent
+} from '$lib/server/google';
 import {
 	getCalendarById,
 	getEventCalendarExternalId,
-	setEventProfileSelection
+	getAllGoogleTokens,
+	setEventProfileSelection,
+	upsertEvent
 } from '$lib/server/db/repo';
-import { runGoogleAccountOperation, validGoogleAccessToken, syncGoogle } from '$lib/server/sync';
+import {
+	markGoogleReconnectProfile,
+	runGoogleAccountOperation,
+	validGoogleAccessToken,
+	syncGoogle
+} from '$lib/server/sync';
 import { publishLive } from '$lib/server/live';
 import { logEvent } from '$lib/server/debugLog';
 import type { RequestHandler } from './$types';
@@ -34,7 +46,6 @@ export const POST: RequestHandler = async ({ request }) => {
 
 		let externalEventId: string | undefined;
 		let externalCalendarId: string;
-		let calendarProfileId: number | undefined;
 
 		if (input.eventId !== undefined) {
 			const ref = getEventCalendarExternalId(input.eventId);
@@ -45,7 +56,6 @@ export const POST: RequestHandler = async ({ request }) => {
 			}
 			externalCalendarId = calendar.externalId;
 			externalEventId = ref.externalId;
-			calendarProfileId = calendar.profileId ?? undefined;
 			eventProfileRef = ref;
 		} else {
 			if (input.calendarId === undefined) throw error(400, 'Choose a Google Calendar.');
@@ -54,37 +64,73 @@ export const POST: RequestHandler = async ({ request }) => {
 				throw error(403, 'Choose a Google Calendar you own.');
 			}
 			externalCalendarId = calendar.externalId;
-			calendarProfileId = calendar.profileId ?? undefined;
 			eventProfileRef = { calendarId: calendar.id, externalId: '' };
 		}
 
-		const profileId =
-			input.profileId === undefined ? calendarProfileId : (input.profileId ?? undefined);
-		const accessToken = await validGoogleAccessToken(profileId);
+		const connectedProfiles = getAllGoogleTokens().map((token) => token.profileId);
+		const profileCandidates =
+			input.profileId === undefined
+				? connectedProfiles
+				: [...new Set([input.profileId ?? undefined, ...connectedProfiles])];
+		if (profileCandidates.length === 0) {
+			throw error(401, 'Connect a Google account before saving to Google Calendar.');
+		}
+		let profileId: number | undefined;
+		let accessToken: string | null = null;
+		let connectedAccounts = 0;
+		let authorizationExpired = false;
+		let lookupFailure: unknown;
+		for (const candidateProfileId of profileCandidates) {
+			try {
+				const candidateToken = await validGoogleAccessToken(candidateProfileId);
+				if (!candidateToken) continue;
+				connectedAccounts += 1;
+				const ownedCalendars = (await listCalendars(candidateToken)).filter(
+					(calendar) => calendar.accessRole === 'owner'
+				);
+				if (ownedCalendars.some((calendar) => calendar.id === externalCalendarId)) {
+					profileId = candidateProfileId;
+					accessToken = candidateToken;
+					break;
+				}
+			} catch (e) {
+				lookupFailure = e;
+				if (isGoogleAuthorizationError(e)) {
+					authorizationExpired = true;
+					markGoogleReconnectProfile(candidateProfileId);
+					continue;
+				}
+			}
+		}
 		if (!accessToken) {
-			throw error(
-				401,
-				profileId === undefined
-					? 'Connect a shared Google account before saving to Google Calendar.'
-					: 'Connect this family member’s Google account before saving to Google Calendar.'
-			);
-		}
-
-		let ownedCalendars;
-		try {
-			ownedCalendars = (await listCalendars(accessToken)).filter(
-				(calendar) => calendar.accessRole === 'owner'
-			);
-		} catch (e) {
-			throw error(
-				502,
-				e instanceof Error ? e.message : 'Could not verify Google Calendar ownership.'
-			);
-		}
-		if (!ownedCalendars.some((calendar) => calendar.id === externalCalendarId)) {
+			if (
+				authorizationExpired &&
+				(input.profileId !== undefined || profileCandidates.length === 1)
+			) {
+				throw error(
+					401,
+					'Google authorization expired. Reconnect Google Calendar for this profile.'
+				);
+			}
+			if (connectedAccounts === 0) {
+				throw error(
+					401,
+					input.profileId === undefined
+						? 'Connect a Google account before saving to Google Calendar.'
+						: 'Connect this family member’s Google account before saving to Google Calendar.'
+				);
+			}
+			if (lookupFailure) {
+				throw error(
+					502,
+					lookupFailure instanceof Error
+						? lookupFailure.message
+						: 'Could not verify Google Calendar ownership.'
+				);
+			}
 			throw error(
 				403,
-				'This Google account does not own that calendar. Shared calendars are view-only.'
+				'No connected Google account owns this calendar. Shared calendars are view-only.'
 			);
 		}
 
@@ -95,16 +141,38 @@ export const POST: RequestHandler = async ({ request }) => {
 			allDay: input.allDay,
 			location: input.location || undefined
 		};
+		let savedEvent;
 		try {
 			if (externalEventId) {
-				await updateEvent(accessToken, externalCalendarId, externalEventId, event);
+				savedEvent = await updateEvent(accessToken, externalCalendarId, externalEventId, event);
 			} else {
-				const created = await insertEvent(accessToken, externalCalendarId, event);
-				if (eventProfileRef) eventProfileRef.externalId = created.id;
+				savedEvent = await insertEvent(accessToken, externalCalendarId, event);
+				if (eventProfileRef) eventProfileRef.externalId = savedEvent.externalId;
 			}
 		} catch (e) {
+			if (isGoogleAuthorizationError(e)) {
+				markGoogleReconnectProfile(profileId);
+				throw error(
+					401,
+					'Google authorization expired. Reconnect Google Calendar for this profile.'
+				);
+			}
 			throw error(502, e instanceof Error ? e.message : 'Google Calendar rejected the save.');
 		}
+		if (!eventProfileRef?.externalId || !savedEvent.externalId) {
+			throw error(502, 'Google Calendar saved the event but did not return its event ID.');
+		}
+		upsertEvent({
+			calendarId: eventProfileRef.calendarId,
+			externalId: savedEvent.externalId,
+			startTs: savedEvent.startTs,
+			endTs: savedEvent.endTs,
+			allDay: savedEvent.allDay,
+			title: savedEvent.title,
+			description: savedEvent.description,
+			location: savedEvent.location,
+			profileIds: input.profileIds ?? (profileId ? [profileId] : [])
+		});
 		if (input.profileIds !== undefined && eventProfileRef?.externalId) {
 			setEventProfileSelection(
 				eventProfileRef.calendarId,
@@ -114,13 +182,13 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 	});
 
-	try {
-		await syncGoogle();
-	} catch (e) {
-		logEvent('google.events.postSaveSyncFailed', {
-			detail: e instanceof Error ? e.message : String(e)
-		});
-	}
 	publishLive();
+	void syncGoogle()
+		.then(() => publishLive())
+		.catch((e) => {
+			logEvent('google.events.postSaveSyncFailed', {
+				errorType: e instanceof Error ? e.name : 'unknown'
+			});
+		});
 	return json({ ok: true });
 };

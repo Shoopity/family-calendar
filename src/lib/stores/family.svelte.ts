@@ -74,6 +74,7 @@ function emptyFamilyData(): FamilyData {
 		meals: [],
 		tasks: [],
 		recipes: [],
+		recipeCategories: [],
 		// No live weather source is wired up yet — this is a placeholder, not a
 		// reading, until a real integration exists.
 		weather: { tempF: 0, condition: 'Unavailable', icon: '—' }
@@ -305,16 +306,15 @@ class FamilyStore {
 		}
 	}
 
-	// Event id namespaces so different sources never clash:
-	//   demo:   < 1,000,000
-	//   synced: [1,000,000, 2,000,000)
-	//   local:  [2,000,000, 3,000,000)
+	// Numeric IDs remain for existing selection/editor APIs. Source fields, not
+	// numeric ranges, determine event ownership and keyed-list identity.
 	static SYNCED_BASE = 1_000_000;
 	static LOCAL_BASE = 2_000_000;
 
 	/**
 	 * Merge synced calendar events (from SQLite) into the store. Fully replaced
-	 * on each apply (idempotent); leaves demo + local events untouched.
+	 * on each apply (idempotent); leaves demo + local events untouched. The
+	 * source provider—not the transformed numeric display ID—identifies rows.
 	 */
 	applySyncedEvents(
 		events: Array<{
@@ -330,11 +330,12 @@ class FamilyStore {
 			sourceProvider: string;
 		}>
 	) {
-		const B = FamilyStore.SYNCED_BASE;
-		this.data.events = this.data.events.filter((e) => e.id < B || e.id >= FamilyStore.LOCAL_BASE);
+		this.data.events = this.data.events.filter(
+			(event) => event.sourceProvider !== 'google' && event.sourceProvider !== 'ical'
+		);
 		for (const e of events) {
 			this.data.events.push({
-				id: B + e.id,
+				id: FamilyStore.SYNCED_BASE + e.id,
 				title: e.title,
 				start: new Date(e.startTs * 1000),
 				end: new Date(e.endTs * 1000),
@@ -350,17 +351,18 @@ class FamilyStore {
 
 	/** Re-materialize local (user-created) events into data.events. */
 	private materializeLocalEvents() {
-		const B = FamilyStore.LOCAL_BASE;
-		this.data.events = this.data.events.filter((e) => e.id < B || e.id >= B + B);
+		this.data.events = this.data.events.filter((event) => event.sourceProvider !== 'local');
 		for (const e of this.localEvents) {
 			this.data.events.push({
-				id: B + e.id,
+				id: FamilyStore.LOCAL_BASE + e.id,
 				title: e.title,
 				start: new Date(e.startTs * 1000),
 				end: new Date(e.endTs * 1000),
 				allDay: e.allDay,
 				location: e.location,
-				profileIds: e.profileIds
+				profileIds: e.profileIds,
+				sourceProvider: 'local',
+				sourceLocalEventId: e.id
 			});
 		}
 	}
@@ -517,6 +519,7 @@ class FamilyStore {
 			localCalendars?: LocalCalendar[];
 			tasks?: FamilyData['tasks'];
 			recipes?: FamilyData['recipes'];
+			recipeCategories?: FamilyData['recipeCategories'];
 			stars?: FamilyData['stars'];
 			rewardClaims?: FamilyData['rewardClaims'];
 			rewards?: FamilyData['rewards'];
@@ -527,6 +530,7 @@ class FamilyStore {
 		this.data.lists = data.lists;
 		this.data.tasks = data.tasks ?? [];
 		this.data.recipes = data.recipes ?? [];
+		this.data.recipeCategories = data.recipeCategories ?? [];
 		this.data.stars = data.stars ?? [];
 		this.data.rewardClaims = data.rewardClaims ?? [];
 		this.data.rewards = data.rewards ?? [];
@@ -546,6 +550,7 @@ class FamilyStore {
 			localCalendars: this.localCalendars,
 			tasks: this.data.tasks,
 			recipes: this.data.recipes,
+			recipeCategories: this.data.recipeCategories,
 			stars: this.data.stars,
 			rewardClaims: this.data.rewardClaims,
 			rewards: this.data.rewards
@@ -658,6 +663,10 @@ class FamilyStore {
 
 	// --- Recipes ---
 	addRecipe(r: Omit<FamilyData['recipes'][number], 'id'>): Recipe {
+		if (r.sourceUrl) {
+			const existing = this.recipeByUrl(r.sourceUrl);
+			if (existing) return existing;
+		}
 		const recipe = { ...r, id: this.nextId(this.data.recipes) };
 		this.data.recipes.push(recipe);
 		this.persistFamilyData();
@@ -675,6 +684,67 @@ class FamilyStore {
 	removeRecipe(id: number) {
 		const i = this.data.recipes.findIndex((x) => x.id === id);
 		if (i >= 0) this.data.recipes.splice(i, 1);
+		for (const meal of this.data.meals) {
+			if (meal.recipeId === id) meal.recipeId = undefined;
+		}
+		this.persistFamilyData();
+	}
+
+	addRecipeCategory(name: string): string | null {
+		const category = name.trim();
+		if (!category || category.length > 40) return null;
+		if (
+			category.toLocaleLowerCase() === 'uncategorized' ||
+			this.data.recipeCategories.some(
+				(existing) => existing.trim().toLocaleLowerCase() === category.toLocaleLowerCase()
+			)
+		) {
+			return null;
+		}
+		this.data.recipeCategories.push(category);
+		this.persistFamilyData();
+		return category;
+	}
+
+	renameRecipeCategory(previousName: string, nextName: string): boolean {
+		const next = nextName.trim();
+		const index = this.data.recipeCategories.findIndex(
+			(c) => c.toLocaleLowerCase() === previousName.trim().toLocaleLowerCase()
+		);
+		if (
+			index < 0 ||
+			!next ||
+			next.length > 40 ||
+			next.toLocaleLowerCase() === 'uncategorized' ||
+			this.data.recipeCategories.some(
+				(category, categoryIndex) =>
+					categoryIndex !== index &&
+					category.trim().toLocaleLowerCase() === next.toLocaleLowerCase()
+			)
+		) {
+			return false;
+		}
+		const oldName = this.data.recipeCategories[index];
+		this.data.recipeCategories[index] = next;
+		for (const recipe of this.data.recipes) {
+			if (recipe.category?.toLocaleLowerCase() === oldName.toLocaleLowerCase()) {
+				recipe.category = next;
+			}
+		}
+		this.persistFamilyData();
+		return true;
+	}
+
+	removeRecipeCategory(name: string) {
+		const category = this.data.recipeCategories.find(
+			(item) => item.toLocaleLowerCase() === name.trim().toLocaleLowerCase()
+		);
+		this.data.recipeCategories = this.data.recipeCategories.filter((item) => item !== category);
+		for (const recipe of this.data.recipes) {
+			if (recipe.category?.toLocaleLowerCase() === category?.toLocaleLowerCase()) {
+				recipe.category = undefined;
+			}
+		}
 		this.persistFamilyData();
 	}
 
@@ -695,12 +765,12 @@ class FamilyStore {
 		this.persistFamilyData();
 	}
 
-	/** Whether an event id is a user-created local event (vs demo/synced). */
-	isLocalEventId(id: number): boolean {
-		return id >= FamilyStore.LOCAL_BASE && id < FamilyStore.LOCAL_BASE + FamilyStore.LOCAL_BASE;
+	/** Whether an event came from the user's local calendar. */
+	isLocalEvent(event: FamilyEvent): boolean {
+		return event.sourceProvider === 'local' && event.sourceLocalEventId !== undefined;
 	}
-	localIdOf(eventId: number): number {
-		return eventId - FamilyStore.LOCAL_BASE;
+	localIdOf(event: FamilyEvent): number | undefined {
+		return event.sourceLocalEventId;
 	}
 
 	private fdTimer?: ReturnType<typeof setTimeout>;
@@ -750,7 +820,7 @@ class FamilyStore {
 		mealType: FamilyData['meals'][number]['mealType'],
 		name: string,
 		emoji: string,
-		recipeId?: number
+		recipeId?: number | null
 	) {
 		const existing = this.data.meals.find((m) => m.date === date && m.mealType === mealType);
 		if (!name.trim()) {
@@ -760,7 +830,7 @@ class FamilyStore {
 		if (existing) {
 			existing.name = name.trim();
 			existing.emoji = emoji;
-			existing.recipeId = recipeId;
+			if (recipeId !== undefined) existing.recipeId = recipeId ?? undefined;
 		} else {
 			this.data.meals.push({
 				id: this.nextId(this.data.meals),
@@ -768,7 +838,7 @@ class FamilyStore {
 				mealType,
 				name: name.trim(),
 				emoji,
-				recipeId
+				recipeId: recipeId ?? undefined
 			});
 		}
 	}

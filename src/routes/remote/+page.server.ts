@@ -85,6 +85,7 @@ export const load: PageServerLoad = async ({ url }) => {
 		tasks: familyData?.tasks ?? [],
 		meals: familyData?.meals ?? [],
 		recipes: familyData?.recipes ?? [],
+		recipeCategories: familyData?.recipeCategories ?? [],
 		rewards: familyData?.rewards ?? [],
 		stars: familyData?.stars ?? [],
 		routines,

@@ -8,7 +8,11 @@
 		configured: boolean;
 		connected: boolean;
 		account: string | null;
-		allConnections?: Array<{ profileId: number | null; accountEmail: string | null }>;
+		allConnections?: Array<{
+			profileId: number | null;
+			accountEmail: string | null;
+			needsReconnect?: boolean;
+		}>;
 	};
 	type GoogleCalendarOption = {
 		id: number;
@@ -22,6 +26,8 @@
 		profileId: number | null;
 		accountEmail: string | null;
 		calendars: GoogleCalendarOption[];
+		error?: string;
+		needsReconnect?: boolean;
 	};
 
 	let status = $state<Status | null>(null);
@@ -33,15 +39,29 @@
 	let syncing = $state(false);
 	let selectionSaveQueue: Promise<void> = Promise.resolve();
 	let pendingSelectionSaves = 0;
+	let statusLoadGeneration = 0;
 	// Credentials can be present but wrong, so this has to be reachable when
 	// configured — not only when nothing is set at all.
 	let showCreds = $state(false);
 
-	async function loadStatus() {
+	async function fetchWithTimeout(url: string, timeoutMs = 12_000): Promise<Response> {
+		const controller = new AbortController();
+		const timeout = setTimeout(() => controller.abort(), timeoutMs);
 		try {
-			const res = await fetch('/api/google/status');
+			return await fetch(url, { signal: controller.signal });
+		} finally {
+			clearTimeout(timeout);
+		}
+	}
+
+	async function loadStatus() {
+		const generation = ++statusLoadGeneration;
+		message = '';
+		try {
+			const res = await fetchWithTimeout('/api/google/status');
 			if (!res.ok) throw new Error('Could not load Google account status.');
 			const loadedStatus = (await res.json()) as Status;
+			if (generation !== statusLoadGeneration) return;
 			status = loadedStatus;
 			const connections =
 				loadedStatus.allConnections ??
@@ -50,19 +70,38 @@
 			const groups = await Promise.all(
 				connections.map(async (connection) => {
 					const query = connection.profileId === null ? '' : `?profileId=${connection.profileId}`;
-					const calendarsRes = await fetch(`/api/google/calendars${query}`);
-					if (!calendarsRes.ok) {
-						const result = await calendarsRes.json().catch(() => ({}));
-						throw new Error(result.message ?? 'Could not load the connected Google account.');
+					try {
+						const calendarsRes = await fetchWithTimeout(`/api/google/calendars${query}`);
+						if (!calendarsRes.ok) {
+							const result = await calendarsRes.json().catch(() => ({}));
+							return {
+								profileId: connection.profileId,
+								accountEmail: connection.accountEmail,
+								calendars: [],
+								error: result.message ?? 'Could not load the connected Google account.',
+								needsReconnect: calendarsRes.status === 401
+							};
+						}
+						const result = await calendarsRes.json();
+						return {
+							profileId: connection.profileId,
+							accountEmail: result.accountEmail ?? connection.accountEmail,
+							calendars: result.calendars ?? [],
+							needsReconnect: false
+						};
+					} catch (e) {
+						return {
+							profileId: connection.profileId,
+							accountEmail: connection.accountEmail,
+							calendars: [],
+							error:
+								e instanceof Error ? e.message : 'Could not load the connected Google account.',
+							needsReconnect: connection.needsReconnect
+						};
 					}
-					const result = await calendarsRes.json();
-					return {
-						profileId: connection.profileId,
-						accountEmail: result.accountEmail ?? connection.accountEmail,
-						calendars: result.calendars ?? []
-					};
 				})
 			);
+			if (generation !== statusLoadGeneration) return;
 			calendarSelectionGroups = groups;
 			if (loadedStatus.connected) {
 				loadedStatus.account =
@@ -70,10 +109,12 @@
 				status = loadedStatus;
 			}
 		} catch (e) {
-			message = e instanceof Error ? e.message : 'Could not load Google account status.';
-			calendarSelectionGroups = [];
+			if (generation === statusLoadGeneration) {
+				message = e instanceof Error ? e.message : 'Could not load Google account status.';
+				calendarSelectionGroups = [];
+			}
 		} finally {
-			loadingCalendars = false;
+			if (generation === statusLoadGeneration) loadingCalendars = false;
 		}
 	}
 	$effect(() => {
@@ -87,11 +128,12 @@
 		}
 	});
 
-	async function connect() {
+	async function connect(profileId?: number | null) {
 		message = '';
 		connecting = true;
 		try {
-			const res = await fetch('/api/google/connect', { method: 'POST' });
+			const query = profileId == null ? '' : `?profileId=${profileId}`;
+			const res = await fetch(`/api/google/connect${query}`, { method: 'POST' });
 			if (!res.ok) {
 				message = (await res.json().catch(() => ({})))?.message ?? 'Could not start sign-in.';
 				connecting = false;
@@ -112,6 +154,8 @@
 			const res = await fetch('/api/google/sync', { method: 'POST' });
 			const r = await res.json().catch(() => ({}));
 			message = res.ok ? `Synced ${r.count} events.` : (r.message ?? 'Sync failed.');
+		} catch (e) {
+			message = e instanceof Error ? e.message : 'Sync failed.';
 		} finally {
 			syncing = false;
 		}
@@ -169,8 +213,10 @@
 <div class="gc">
 	<p class="type-label head"><Link2 size={16} /> Connected Google account</p>
 
-	{#if !status}
+	{#if !status && !message}
 		<p class="type-body sub">Checking…</p>
+	{:else if !status}
+		<p class="type-caption error">{message}</p>
 	{/if}
 
 	{#if status && !status.configured}
@@ -182,7 +228,7 @@
 				><Link2 size={16} /> {status.account ?? 'Google account connected'}</span
 			>
 			<div class="actions">
-				<button type="button" class="btn primary" disabled={connecting} onclick={connect}>
+				<button type="button" class="btn primary" disabled={connecting} onclick={() => connect()}>
 					<Link2 size={16} />
 					{connecting ? 'Opening Google…' : 'Switch account'}
 				</button>
@@ -196,7 +242,7 @@
 			<p class="type-caption sub">
 				Sign in once in the Raspberry Pi's browser; Google returns here after approval.
 			</p>
-			<button type="button" class="btn primary" disabled={connecting} onclick={connect}>
+			<button type="button" class="btn primary" disabled={connecting} onclick={() => connect()}>
 				<Link2 size={16} />
 				{connecting ? 'Opening Google…' : 'Connect a shared account'}
 			</button>
@@ -224,8 +270,26 @@
 						>
 					{/if}
 				</h3>
+				{#if group.needsReconnect}
+					<p class="type-caption error">
+						Google authorization expired for this profile. Reconnect Google Calendar.
+					</p>
+					<button
+						type="button"
+						class="btn primary"
+						disabled={connecting}
+						onclick={() => connect(group.profileId)}
+					>
+						<Link2 size={16} />
+						{connecting ? 'Opening Google…' : 'Reconnect Google Calendar'}
+					</button>
+				{/if}
 				{#if group.calendars.length === 0}
-					<p class="type-caption sub">No calendars are available for this account.</p>
+					{#if group.error && !group.needsReconnect}
+						<p class="type-caption error">{group.error}</p>
+					{:else if !group.needsReconnect}
+						<p class="type-caption sub">No calendars are available for this account.</p>
+					{/if}
 				{:else}
 					<div class="calendar-list">
 						{#each group.calendars as calendar (calendar.googleId)}
@@ -374,5 +438,8 @@
 	}
 	.msg {
 		color: var(--color-text-secondary);
+	}
+	.error {
+		color: var(--color-accent-warning);
 	}
 </style>

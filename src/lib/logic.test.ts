@@ -3,6 +3,7 @@ import {
 	centeredScrollTop,
 	formatEventDateTime,
 	isWithinWindow,
+	navigationActivity,
 	shouldShowTouchScreensaver,
 	timeSlots
 } from './time';
@@ -89,6 +90,24 @@ describe('touch screensaver idle behavior', () => {
 		expect(
 			shouldShowTouchScreensaver({ ...defaults, now: 500, sleepActive: true, snoozedUntil: 10_000 })
 		).toBe(false);
+	});
+});
+
+describe('navigation activity tracking', () => {
+	it('preserves idle start on same-path data refresh and resets it on navigation', () => {
+		const initial = navigationActivity(null, '/sleep', 100, 200);
+		expect(initial.lastActivity).toBe(100);
+
+		const refreshed = navigationActivity(initial.pathname, '/sleep', initial.lastActivity, 300);
+		expect(refreshed).toEqual({ pathname: '/sleep', lastActivity: 100, changed: false });
+
+		const navigated = navigationActivity(
+			refreshed.pathname,
+			'/settings',
+			refreshed.lastActivity,
+			400
+		);
+		expect(navigated).toEqual({ pathname: '/settings', lastActivity: 400, changed: true });
 	});
 });
 

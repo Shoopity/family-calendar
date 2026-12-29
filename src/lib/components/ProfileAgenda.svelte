@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { family } from '$lib/stores/family.svelte';
-	import type { FamilyEvent } from '$lib/types';
+	import { familyEventKey, type FamilyEvent } from '$lib/types';
 	import { sameDay } from '$lib/time';
 	import EventCard from './EventCard.svelte';
 
@@ -48,7 +48,7 @@
 			<div class="day">
 				<h3 class="type-label heading">{dayHeading(g.date)}</h3>
 				<div class="events">
-					{#each g.events as e (e.id)}
+					{#each g.events as e (familyEventKey(e))}
 						<EventCard event={e} variant="list" />
 					{/each}
 				</div>

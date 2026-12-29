@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { isGoogleConfigured } from '$lib/server/google';
 import { getOAuthToken, getAllGoogleTokens as getAllGoogleTokensRepo } from '$lib/server/db/repo';
+import { getGoogleReconnectProfiles } from '$lib/server/sync';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = ({ url }) => {
@@ -8,6 +9,7 @@ export const GET: RequestHandler = ({ url }) => {
 	const id = profileId ? parseInt(profileId) : undefined;
 
 	const token = getOAuthToken('google', id);
+	const reconnectProfiles = new Set(getGoogleReconnectProfiles());
 	// Masked so the two ends can be compared against the Google console
 	// without reading the whole value off a screen. A client ID is public by
 	// design in OAuth, and this is a LAN-only appliance, but there is still no
@@ -31,7 +33,8 @@ export const GET: RequestHandler = ({ url }) => {
 		connected: !!token,
 		allConnections: getAllGoogleTokensRepo().map((t) => ({
 			profileId: t.profileId ?? null,
-			accountEmail: t.accountEmail ?? null
+			accountEmail: t.accountEmail ?? null,
+			needsReconnect: reconnectProfiles.has(t.profileId ?? null)
 		})),
 		account: token?.accountEmail ?? null
 	});

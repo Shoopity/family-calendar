@@ -191,6 +191,20 @@ export function shouldShowTouchScreensaver({
 	);
 }
 
+export function navigationActivity(
+	previousPath: string | null,
+	pathname: string,
+	lastActivity: number,
+	now: number
+): { pathname: string; lastActivity: number; changed: boolean } {
+	const changed = previousPath !== pathname;
+	return {
+		pathname,
+		lastActivity: previousPath !== null && changed ? now : lastActivity,
+		changed
+	};
+}
+
 /** Whether `now` falls in the [start,end) HH:MM window (handles overnight wrap). */
 export function isWithinWindow(now: Date, start: string, end: string): boolean {
 	const [sh, sm] = start.split(':').map(Number);

@@ -37,6 +37,7 @@
 	let editing = $state<{ date: string; type: MealType; existing: boolean } | null>(null);
 	let draftName = $state('');
 	let draftEmoji = $state('🍽️');
+	let selectedRecipeId = $state<number | null>(null);
 	let emojiTouched = $state(false);
 	let activeCuisine = $state(CUISINES[0].id);
 
@@ -48,12 +49,24 @@
 		editing = { date, type, existing: !!m };
 		draftName = m?.name ?? '';
 		draftEmoji = m?.emoji ?? '🍽️';
+		selectedRecipeId = m?.recipeId ?? null;
 		emojiTouched = !!m;
 		activeCuisine = CUISINES[0].id;
 	}
 	function onNameInput() {
 		// Auto-suggest an emoji from the name until the user picks one manually.
 		if (!emojiTouched) draftEmoji = autoEmojiFor(draftName);
+		const selected = family.data.recipes.find((recipe) => recipe.id === selectedRecipeId);
+		if (selected && selected.name !== draftName) selectedRecipeId = null;
+	}
+	function selectRecipe(value: string) {
+		selectedRecipeId = value ? Number(value) : null;
+		const recipe = family.data.recipes.find((item) => item.id === selectedRecipeId);
+		if (recipe) {
+			draftName = recipe.name;
+			draftEmoji = recipe.emoji;
+			emojiTouched = true;
+		}
 	}
 	function pickEmoji(e: string) {
 		draftEmoji = e;
@@ -66,13 +79,13 @@
 	}
 	function save() {
 		if (!editing || !draftName.trim()) return;
-		family.setMeal(editing.date, editing.type, draftName.trim(), draftEmoji);
+		family.setMeal(editing.date, editing.type, draftName.trim(), draftEmoji, selectedRecipeId);
 		family.persistFamilyData();
 		editing = null;
 	}
 	function clearMeal() {
 		if (!editing) return;
-		family.setMeal(editing.date, editing.type, '', '');
+		family.setMeal(editing.date, editing.type, '', '', null);
 		family.persistFamilyData();
 		editing = null;
 	}
@@ -167,6 +180,23 @@
 				onkeydown={(e) => e.key === 'Enter' && save()}
 			/>
 		</div>
+
+		<label class="recipe-select">
+			<span class="type-caption sub">Saved recipe (optional)</span>
+			<select
+				class="nameinput"
+				value={selectedRecipeId ?? ''}
+				onchange={(e) => selectRecipe(e.currentTarget.value)}
+			>
+				<option value="">Type a meal name</option>
+				{#each family.data.recipes as recipe (recipe.id)}
+					<option value={recipe.id}>{recipe.name}</option>
+				{/each}
+			</select>
+			{#if selectedRecipeId}
+				<a class="recipe-link" href="/recipes?recipe={selectedRecipeId}">View recipe details</a>
+			{/if}
+		</label>
 
 		<div class="cuisines">
 			{#each CUISINES as c (c.id)}

@@ -64,7 +64,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 		// Meals, lists, tasks, recipes, chores, stars and rewards are all in
 		// family-data.json, not the database.
-		await saveFamilyData(emptyData());
+		await saveFamilyData(emptyData(), { allowChoreStateReset: true });
 
 		// Per-file state: Sites of Interest, the photo index and its encrypted
 		// blobs, the parental PIN, and the at-rest key. The key is regenerated

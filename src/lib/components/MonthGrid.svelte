@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { FamilyEvent, ProfileColor } from '$lib/types';
+	import { familyEventKey, type FamilyEvent, type ProfileColor } from '$lib/types';
 	import { family } from '$lib/stores/family.svelte';
 	import { profileColorVar } from '$lib/design/colors';
 	import { formatClock, startOfWeek } from '$lib/time';
@@ -111,7 +111,7 @@
 				></button>
 				<span class="day-number type-caption">{date.getDate()}</span>
 				<div class="event-list">
-					{#each dateEvents.slice(0, 4) as event (event.id)}
+					{#each dateEvents.slice(0, 4) as event (familyEventKey(event))}
 						<button
 							class="event-chip type-caption"
 							type="button"

@@ -156,21 +156,46 @@ export function saveGoogleCalendarSelections(
 	})();
 }
 
-/** Drop cached events for unchecked calendars belonging to this Google token. */
-export function clearUnselectedGoogleCalendarEvents(
-	profileId: number | undefined,
-	calendarIds: string[]
-): void {
-	if (calendarIds.length === 0) return;
-	const placeholders = calendarIds.map(() => '?').join(', ');
+/** Record calendars a Google account successfully listed; failed fetches leave this intact. */
+export function saveGoogleCalendarAccess(accountEmail: string, calendarIds: string[]): void {
+	const db = getDb();
+	db.transaction(() => {
+		db.prepare('DELETE FROM google_calendar_access WHERE account_email = ?').run(accountEmail);
+		const insert = db.prepare(
+			'INSERT INTO google_calendar_access (account_email, calendar_external_id) VALUES (?, ?)'
+		);
+		for (const calendarId of calendarIds) insert.run(accountEmail, calendarId);
+	})();
+}
+
+/**
+ * Hide Google events only when no currently connected account with known
+ * access has selected the calendar. A failed account fetch cannot evict rows:
+ * its last successful access record and per-account selection remain intact.
+ */
+export function pruneUnselectedGoogleCalendarEvents(): void {
 	getDb()
 		.prepare(
-			`DELETE FROM events WHERE calendar_id IN (
-				SELECT id FROM calendars
-				WHERE provider = 'google' AND profile_id IS ? AND external_id IN (${placeholders})
-			)`
+			`DELETE FROM events
+		 WHERE calendar_id IN (
+			SELECT c.id
+			FROM calendars c
+			WHERE c.provider = 'google'
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM google_calendar_access a
+				JOIN google_calendar_selections s
+				  ON s.account_email = a.account_email
+				 AND s.calendar_external_id = a.calendar_external_id
+				JOIN oauth_tokens t
+				  ON t.provider = 'google'
+				 AND t.account_email = a.account_email
+				WHERE a.calendar_external_id = c.external_id
+				  AND s.selected = 1
+			  )
+		 )`
 		)
-		.run(profileId ?? null, ...calendarIds);
+		.run();
 }
 
 /** Replace every Google identity and its cached calendars/events atomically. */

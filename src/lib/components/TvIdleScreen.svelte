@@ -16,6 +16,7 @@
 	 */
 	import { mirror } from '$lib/stores/mirror.svelte';
 	import { family } from '$lib/stores/family.svelte';
+	import { familyEventKey } from '$lib/types';
 	import { formatClock, formatRange, sameDay } from '$lib/time';
 	import { Smartphone } from 'lucide-svelte';
 
@@ -100,7 +101,7 @@
 					{#if col1.length === 0}
 						<p class="empty">Nothing planned</p>
 					{:else}
-						{#each col1 as e (e.id)}
+						{#each col1 as e (familyEventKey(e))}
 							<div class="erow">
 								<p class="etitle">{e.title}</p>
 								<p class="emeta">
@@ -117,7 +118,7 @@
 					{#if col2.length === 0}
 						<p class="empty">Nothing planned</p>
 					{:else}
-						{#each col2 as e (e.id)}
+						{#each col2 as e (familyEventKey(e))}
 							<div class="erow">
 								<p class="etitle">{e.title}</p>
 								<p class="emeta">

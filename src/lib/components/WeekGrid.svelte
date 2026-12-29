@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import type { FamilyEvent, ProfileColor } from '$lib/types';
+	import { familyEventKey, type FamilyEvent, type ProfileColor } from '$lib/types';
 	import { family } from '$lib/stores/family.svelte';
 	import { profileColorVar } from '$lib/design/colors';
 	import { centeredScrollTop, fractionalHour, timeSlots, weekColumns } from '$lib/time';
@@ -179,7 +179,7 @@
 		const flush = () => {
 			if (!cluster.length) return;
 			const laneEnds: number[] = [];
-			const lanes = new Map<number, number>();
+			const lanes = new Map<string, number>();
 			for (const e of cluster) {
 				const s = e.start.getTime();
 				let lane = laneEnds.findIndex((end) => end <= s);
@@ -188,13 +188,13 @@
 					laneEnds.push(0);
 				}
 				laneEnds[lane] = e.end.getTime();
-				lanes.set(e.id, lane);
+				lanes.set(familyEventKey(e), lane);
 			}
 			const cols = laneEnds.length;
 			for (const e of cluster) {
 				const topPct = pct(fractionalHour(e.start));
 				const bottomPct = pct(fractionalHour(e.end));
-				const lane = lanes.get(e.id)!;
+				const lane = lanes.get(familyEventKey(e))!;
 				placed.push({
 					event: e,
 					topPct,
@@ -258,7 +258,7 @@
 		<div class="row allday">
 			<div class="rail"><span class="type-caption rail-lbl">all-day</span></div>
 			<div class="alldaycols">
-				{#each allDayEvents as e (e.id)}
+				{#each allDayEvents as e (familyEventKey(e))}
 					{@const s = barSpan(e)}
 					{#if s}
 						<button
@@ -316,7 +316,7 @@
 								style:top="{((s.hour - startHour) / span) * 100}%"
 							></div>
 						{/each}
-						{#each layoutDay(i) as p (p.event.id)}
+						{#each layoutDay(i) as p (familyEventKey(p.event))}
 							<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 							<div
 								class="event-pos"

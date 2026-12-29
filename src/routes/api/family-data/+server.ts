@@ -7,7 +7,7 @@ import type { RequestHandler } from './$types';
 export const POST: RequestHandler = async ({ request }) => {
 	const parsed = FamilyDataSchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) throw error(400, 'invalid family data');
-	await saveFamilyData(parsed.data);
+	await saveFamilyData(parsed.data, { preserveStars: true });
 	publishLive(); // a phone edit → the TV reloads and shows it
 	return json({ ok: true });
 };

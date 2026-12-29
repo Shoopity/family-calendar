@@ -14,6 +14,7 @@
 
 	let connected = $state(false);
 	let accountEmail = $state<string | null>(null);
+	let needsReconnect = $state(false);
 	let openingGoogle = $state(false);
 	let error = $state<string | null>(null);
 
@@ -34,6 +35,7 @@
 			if (conn) {
 				connected = true;
 				accountEmail = conn.accountEmail ?? null;
+				needsReconnect = conn.needsReconnect ?? false;
 			}
 		} catch {
 			/* status is advisory; connecting still works */
@@ -84,10 +86,21 @@
 <div class="google-connect">
 	{#if connected}
 		<div class="connected">
-			<div class="status">
-				<Check size={16} />
-				<span>{accountEmail ? `Connected: ${accountEmail}` : 'Connected'}</span>
+			<div class="status" class:needs-reconnect={needsReconnect}>
+				{#if needsReconnect}<X size={16} />{:else}<Check size={16} />{/if}
+				<span>
+					{needsReconnect
+						? `Reconnect required${accountEmail ? `: ${accountEmail}` : ''}`
+						: accountEmail
+							? `Connected: ${accountEmail}`
+							: 'Connected'}
+				</span>
 			</div>
+			{#if needsReconnect}
+				<button type="button" class="connect" disabled={openingGoogle} onclick={startConnect}>
+					{openingGoogle ? 'Opening Google…' : 'Reconnect Google Calendar'}
+				</button>
+			{/if}
 			<button
 				type="button"
 				class="disconnect"
@@ -149,6 +162,9 @@
 		color: var(--color-success, #10b981);
 		flex: none;
 	}
+	.status.needs-reconnect :global(svg) {
+		color: var(--color-accent-warning);
+	}
 
 	.disconnect {
 		display: grid;
@@ -181,6 +197,9 @@
 		cursor: pointer;
 		width: 100%;
 		justify-content: center;
+	}
+	.connected .connect {
+		width: auto;
 	}
 
 	.connect:hover {

@@ -10,6 +10,7 @@ import {
 } from './google';
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.unstubAllEnvs();
 	vi.unstubAllGlobals();
 });
@@ -95,7 +96,7 @@ describe('Google OAuth and Calendar requests', () => {
 				endTs,
 				allDay: true
 			})
-		).resolves.toEqual({ id: 'new-event' });
+		).resolves.toMatchObject({ externalId: 'new-event', title: 'Family dinner', allDay: true });
 	});
 
 	it('patches an existing event and reports Google save failures', async () => {
@@ -193,5 +194,25 @@ describe('Google OAuth and Calendar requests', () => {
 			'next-page'
 		);
 		expect(events.map((event) => event.externalId)).toEqual(['kept-event', 'second-page-event']);
+	});
+
+	it('aborts a stalled calendar-list request at the Google request timeout', async () => {
+		vi.useFakeTimers();
+		const fetchMock = vi.fn(
+			(_input: RequestInfo | URL, init?: RequestInit) =>
+				new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () =>
+						reject(new DOMException('Aborted', 'AbortError'))
+					);
+				})
+		);
+		vi.stubGlobal('fetch', fetchMock);
+
+		const pending = listCalendars('token');
+		const timedOut = expect(pending).rejects.toThrow('timed out after 8 seconds');
+		await vi.advanceTimersByTimeAsync(8_000);
+
+		await timedOut;
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 });
