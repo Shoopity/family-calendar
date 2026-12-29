@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta
+			name="description"
+			content="How the Family Calendar Raspberry Pi app handles Google Calendar data."
+		/>
+		<title>Privacy Policy | Family Calendar</title>
+		<link rel="stylesheet" href="styles.css" />
+	</head>
+	<body>
+		<header class="site-header">
+			<a class="brand" href="index.html">Family Calendar</a>
+			<nav aria-label="Main navigation">
+				<a aria-current="page" href="privacy.html">Privacy</a>
+				<a href="terms.html">Terms</a>
+			</nav>
+		</header>
+		<main class="document">
+			<p class="eyebrow">Shoopity fork · family deployment</p>
+			<h1>Privacy Policy</h1>
+			<p class="updated">Last updated: December 29, 2026</p>
+			<p>
+				This policy describes the public information site and the separate Family Calendar
+				application hosted on a Raspberry Pi for family use. The public site is at
+				<a href="https://shoopity.github.io/family-calendar/">shoopity.github.io/family-calendar</a
+				>; the calendar app and household data are handled by the separate app running on the
+				household's Pi, not by this Pages site.
+			</p>
+
+			<h2>Google Calendar access</h2>
+			<p>If a family member connects Google Calendar, the app requests these OAuth scopes:</p>
+			<ul>
+				<li>
+					<code>calendar.calendarlist.readonly</code> to list calendars and read their basic
+					details.
+				</li>
+				<li>
+					<code>calendar.events.readonly</code> to read events on calendars the Google account can
+					access.
+				</li>
+				<li>
+					<code>calendar.events.owned</code> grants Google Calendar event access on calendars owned
+					by that account, including permission to create, change, or delete events. The current app
+					uses it to create or update an event when the user saves; the source code reviewed here
+					does not call Google's event-delete operation.
+				</li>
+			</ul>
+			<p>
+				The app uses the calendar list to show available calendars and save each account's
+				selection. It syncs only selected calendars, for an approximate window from two weeks in the
+				past through six weeks ahead. For those events, it reads Google event and calendar
+				identifiers, title, start and end times, all-day status, description, location, and attendee
+				email addresses. Attendee addresses are used during sync to match events to configured
+				family profiles; the app stores profile associations rather than attendee email lists. When
+				a user explicitly saves an event to Google, the app sends its title, location, and time
+				information to Google. It can create or update events only on calendars the connected
+				account owns; it does not send attendee lists or descriptions when saving.
+			</p>
+
+			<h2>Storage and retention</h2>
+			<p>
+				The app stores Google connection tokens and synced calendar data in its SQLite database
+				(<code>family.db</code>) under its configured data directory, which defaults to
+				<code>data/</code> on the Pi and can be configured elsewhere. Refresh and access tokens are
+				encrypted at rest using a key derived from a device secret and the device machine ID. Event
+				descriptions are also encrypted. Other cached event fields, including titles, times,
+				locations, calendar names and IDs, and profile associations, are stored without field-level
+				encryption. Google calendar choices and account/calendar access records are stored in the
+				same database. The Google OAuth client ID and secret are saved in the app's
+				<code>.env</code> file on the Pi; the app does not encrypt that file.
+			</p>
+			<p>
+				After a successful sync, the app reconciles events it fetched against the Google calendar
+				within that sync window. Connected tokens remain stored until disconnected, but the code
+				does not specify a general retention period or age-based deletion for cached events outside
+				that window, calendar selection/access records, or device backups. Consequently, older event
+				rows and some records left after disconnect may remain in the database. The operator should
+				decide how long device data and backups are kept and how they are securely removed.
+			</p>
+			<p>
+				The app sends Google API requests to Google to perform the requested calendar operations.
+				This static Pages site has no connection to the Pi app and does not collect calendar tokens,
+				calendar data, or family profile data through its pages. The pages contain no analytics,
+				tracking scripts, or forms. GitHub hosts and serves the public static pages; consult
+				GitHub's own privacy information for information about data GitHub may process to provide
+				that hosting.
+			</p>
+
+			<h2>Disconnecting or revoking access</h2>
+			<p>
+				Disconnecting a profile removes that profile's locally stored Google token, then prunes
+				event rows for calendars no connected account still selects. Cached events may remain if
+				another connected account still selects the calendar. The profile disconnect does not remove
+				cached calendar metadata or the local calendar selection/access records. The household-wide
+				disconnect removes Google tokens and Google calendar rows from the database, which also
+				removes their associated events; selection and access records may remain. Disconnecting in
+				the app does not itself revoke Google's authorization grant.
+			</p>
+			<p>
+				To revoke Google's grant, remove the app's access in Google Account security settings.
+				External revocation alone does not clear cached data on the Pi; future syncs may fail until
+				the account is disconnected or reconnected. Disconnect removes rows from the active
+				database, but the code does not establish deletion from backups or storage snapshots made by
+				the device owner.
+			</p>
+
+			<h2>Family data and security</h2>
+			<p>
+				The Pi app may also store family profiles, local calendar events, meal plans, lists, and
+				other family settings on the device. The site owner controls the Pi, its network access,
+				backups, and physical security. Anyone able to access the app or device may be able to see
+				family information; use the app only with people you trust and secure the device and home
+				network.
+			</p>
+
+			<aside class="review">
+				<strong>Owner review required before publication:</strong> Confirm the public operator or
+				family contact, the actual data directory and its permissions, whether the Pi-hosted app is
+				reachable only on the home network or also from the public internet, and how long local data
+				and device backups are kept. These deployment-specific details cannot be verified from the
+				repository. Review and update this draft if your setup differs.
+			</aside>
+
+			<p class="back"><a href="index.html">← Back to Family Calendar</a></p>
+		</main>
+		<footer class="site-footer">
+			<span>Family Calendar · Shoopity fork</span>
+			<nav aria-label="Policy navigation">
+				<a href="privacy.html">Privacy Policy</a>
+				<a href="terms.html">Terms</a>
+			</nav>
+		</footer>
+	</body>
+</html>
